@@ -18,11 +18,13 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>concurrencyguard.png</PackageIcon>
     <PackageReleaseNotes>Initial preview: SQL Server rowversion, HTTP conditional requests, observation hooks, and OpenAPI integration. See https://github.com/ranouf/ConcurrencyGuard/blob/main/CHANGELOG.md.</PackageReleaseNotes>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
   <ItemGroup Condition="'$(IsPackable)' != 'false'">
     <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)assets/concurrencyguard.png" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>
 </Project>

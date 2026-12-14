@@ -35,8 +35,10 @@ jobs:
         run: dotnet build ConcurrencyGuard.slnx --configuration Release --no-restore -warnaserror
       - name: Check formatting
         run: dotnet format ConcurrencyGuard.slnx --verify-no-changes --no-restore
+      - name: Test release notes
+        run: python -m unittest discover -s tests -p 'test_release*.py'
       - name: Test
-        run: dotnet test tests/ConcurrencyGuard.Tests/ConcurrencyGuard.Tests.csproj --configuration Release --no-build --no-restore --logger trx --results-directory TestResults
+        run: dotnet test tests/ConcurrencyGuard.Tests/ConcurrencyGuard.Tests.csproj --configuration Release --no-build --no-restore --logger trx --collect:"XPlat Code Coverage" --results-directory TestResults
       - name: Pack
         run: dotnet pack ConcurrencyGuard.Pack.slnx --configuration Release --no-build --no-restore --output artifacts
       - name: Upload test results and packages
@@ -46,6 +48,7 @@ jobs:
           name: concurrencyguard-validation
           path: |
             TestResults/*.trx
+            TestResults/**/coverage.cobertura.xml
             artifacts/*.nupkg
             artifacts/*.snupkg
           if-no-files-found: warn
