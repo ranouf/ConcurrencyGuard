@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to validate or retry, such as v0.1.0-preview.1
+        description: Existing version tag to validate or retry (vX.Y.Z)
         required: true
         type: string
       publish:
@@ -48,18 +48,19 @@ jobs:
           REQUESTED_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          version=$(python -c 'import xml.etree.ElementTree as ET; print(ET.parse("Directory.Build.props").findtext("./PropertyGroup/Version"))')
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid package version: $version"; exit 1; }
-          tag="v$version"
           if [[ -n "$REQUESTED_TAG" ]]; then
-            [[ "$REQUESTED_TAG" == "$tag" ]] || { echo "Tag $REQUESTED_TAG does not match package version $version"; exit 1; }
+            [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected vX.Y.Z tag"; exit 1; }
+            version="${REQUESTED_TAG#v}"
+            tag="$REQUESTED_TAG"
             test "$(git rev-parse HEAD)" = "$(git rev-list -n 1 "$tag")"
             git fetch origin main
             git merge-base --is-ancestor HEAD refs/remotes/origin/main
           else
             [[ "$GITHUB_REF" == "refs/heads/main" ]] || { echo "Automatic releases require main"; exit 1; }
+            version=$(python scripts/release_version.py Directory.Build.props)
+            tag="v$version"
             if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-              echo "Release tag $tag already exists; increment the package version before the next merge"; exit 1
+              echo "Release tag $tag already exists"; exit 1
             fi
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -72,13 +73,19 @@ jobs:
       - name: Check release notes
         env:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
-        run: python scripts/release_notes.py "$RELEASE_VERSION" --output artifacts/release-notes.md
-      - name: Test release notes
+        run: |
+          python scripts/release_notes.py "$RELEASE_VERSION" --output artifacts/release-notes.md
+          {
+            echo 'PackageReleaseNotes<<CONCURRENCYGUARD_RELEASE_NOTES'
+            cat artifacts/release-notes.md
+            echo 'CONCURRENCYGUARD_RELEASE_NOTES'
+          } >> "$GITHUB_ENV"
+      - name: Test release scripts
         run: python -m unittest discover -s tests -p 'test_release*.py'
-      - run: dotnet restore ConcurrencyGuard.slnx --locked-mode
-      - run: dotnet build ConcurrencyGuard.slnx -c Release --no-restore -warnaserror
-      - run: dotnet test tests/ConcurrencyGuard.Tests/ConcurrencyGuard.Tests.csproj -c Release --no-build --no-restore
-      - run: dotnet pack ConcurrencyGuard.Pack.slnx -c Release --no-build --no-restore -o artifacts
+      - run: dotnet restore ConcurrencyGuard.slnx --force-evaluate -p:Version=${{ steps.release.outputs.version }}
+      - run: dotnet build ConcurrencyGuard.slnx -c Release --no-restore -warnaserror -p:Version=${{ steps.release.outputs.version }}
+      - run: dotnet test tests/ConcurrencyGuard.Tests/ConcurrencyGuard.Tests.csproj -c Release --no-build --no-restore -p:Version=${{ steps.release.outputs.version }}
+      - run: dotnet pack ConcurrencyGuard.Pack.slnx -c Release --no-build --no-restore -o artifacts -p:Version=${{ steps.release.outputs.version }}
       - uses: actions/upload-artifact@v4
         with:
           name: concurrencyguard-packages
