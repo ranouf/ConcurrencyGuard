@@ -3,6 +3,9 @@ multi-ecosystem-groups:
   dependency-batch:
     schedule:
       interval: weekly
+      day: monday
+      time: "17:20"
+      timezone: America/Toronto
     assignees:
       - ranouf
 updates:
