@@ -11,6 +11,7 @@ public static class ConcurrencyEndpointExtensions
     /// <summary>Generates an ETag for a tracked entity returned by a native Minimal API result.</summary>
     public static RouteHandlerBuilder WithETag<TContext>(this RouteHandlerBuilder endpoint) where TContext : DbContext
     {
+        endpoint.WithMetadata(new GenerateETagEndpointMetadata());
         endpoint.AddEndpointFilter(async (invocation, next) =>
         {
             var result = await next(invocation);
@@ -37,6 +38,7 @@ public static class ConcurrencyEndpointExtensions
     public static RouteHandlerBuilder RequireETag<TContext, TEntity>(this RouteHandlerBuilder endpoint, string routeKey = "id")
         where TContext : DbContext where TEntity : IConcurrencyEntity
     {
+        endpoint.WithMetadata(new RequireETagEndpointMetadata());
         endpoint.AddEndpointFilter(async (invocation, next) =>
         {
             var state = invocation.HttpContext.RequestServices.GetRequiredService<ConcurrencyRequestState>();
