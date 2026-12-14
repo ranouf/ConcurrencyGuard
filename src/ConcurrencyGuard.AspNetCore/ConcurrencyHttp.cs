@@ -36,7 +36,7 @@ internal static class ConcurrencyHttp
             throw new InvalidOperationException($"{entityType.Name} is not mapped by {typeof(TContext).Name}.");
         var hasRouteKey = http.Request.RouteValues.TryGetValue(routeKey, out var routeValue) && routeValue is not null;
         var candidates = db.ChangeTracker.Entries()
-            .Where(entry => entry.Metadata.ClrType == entityType && entry.State != EntityState.Detached &&
+            .Where(entry => entityType.IsAssignableFrom(entry.Metadata.ClrType) && entry.State != EntityState.Detached &&
                             (!hasRouteKey || ResourceKeyMatches(entry, routeValue!)))
             .ToArray();
         if (candidates.Length != 1)
