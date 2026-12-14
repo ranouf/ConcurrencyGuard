@@ -140,6 +140,17 @@ public sealed class HttpTests
         Assert.NotEqual(before, (await fixture.Client.GetAsync($"/products/{fixture.Id}")).Headers.ETag!.ToString());
     }
 
+    [Fact]
+    public async Task Guid_route_key_accepts_equivalent_formats()
+    {
+        await using var fixture = await Fixture.Create();
+        var compact = fixture.Id.ToString("N");
+        var tag = (await fixture.Client.GetAsync($"/products/{compact}")).Headers.ETag!.ToString();
+        var update = new HttpRequestMessage(HttpMethod.Put, $"/products/{compact}") { Content = JsonContent("Compact key") };
+        update.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(update)).StatusCode);
+    }
+
     private static StringContent JsonContent(string name) => new(System.Text.Json.JsonSerializer.Serialize(name), System.Text.Encoding.UTF8, "application/json");
 
     public sealed class Product : IConcurrencyEntity

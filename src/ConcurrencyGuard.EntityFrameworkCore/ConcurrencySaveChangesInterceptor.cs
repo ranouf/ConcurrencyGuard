@@ -79,6 +79,8 @@ public sealed class ConcurrencySaveChangesInterceptor(IConcurrencyPreconditionAc
         var key = entry.Metadata.FindPrimaryKey();
         if (key?.Properties.Count != 1) throw new InvalidOperationException("Automatic preconditions require one primary-key property.");
         var value = entry.Property(key.Properties[0].Name).CurrentValue;
-        return string.Equals(Convert.ToString(value, CultureInfo.InvariantCulture), routeKey, StringComparison.OrdinalIgnoreCase);
+        if (value is Guid guid)
+            return Guid.TryParse(routeKey, out var parsed) && guid == parsed;
+        return string.Equals(Convert.ToString(value, CultureInfo.InvariantCulture), routeKey, StringComparison.Ordinal);
     }
 }
