@@ -89,3 +89,5 @@ dotnet pack ConcurrencyGuard.Pack.slnx --configuration Release --no-restore
 Set `CONCURRENCYGUARD_SQLSERVER` to a SQL Server connection string without `Database` to run the real SQL Server test. It creates and deletes its own uniquely named database. Without that variable, the database test does not run.
 
 See the [architecture proposal](docs/ARCHITECTURE_PROPOSAL.md) and [ADRs](docs/adr) for the full contract and remaining validation work.
+
+Release steps are in [docs/RELEASING.md](docs/RELEASING.md).

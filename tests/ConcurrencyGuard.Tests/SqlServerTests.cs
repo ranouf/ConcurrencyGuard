@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Data.SqlClient;
 using System.Data.Common;
 using Xunit;
@@ -185,7 +186,7 @@ public sealed class SqlServerTests
 [Route("sql-products")]
 public sealed class SqlProductsController(SqlServerTests.TestContext db, IETagAssociation associations) : ControllerBase
 {
-    private static readonly MapperConfiguration Mapping = new(cfg => cfg.CreateMap<SqlServerTests.Product, MappedProductDto>());
+    private static readonly MapperConfiguration Mapping = new(cfg => cfg.CreateMap<SqlServerTests.Product, MappedProductDto>(), NullLoggerFactory.Instance);
 
     [HttpPost]
     [GenerateETag]
