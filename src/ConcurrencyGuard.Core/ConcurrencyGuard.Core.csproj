@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>HTTP concurrency tokens and precondition primitives.</Description>
+    <PackageTags>concurrency;etag;http</PackageTags>
+  </PropertyGroup>
+</Project>

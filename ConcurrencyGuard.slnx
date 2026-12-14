@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="src/ConcurrencyGuard.Core/ConcurrencyGuard.Core.csproj" />
+  <Project Path="src/ConcurrencyGuard.EntityFrameworkCore/ConcurrencyGuard.EntityFrameworkCore.csproj" />
+  <Project Path="src/ConcurrencyGuard.AspNetCore/ConcurrencyGuard.AspNetCore.csproj" />
+  <Project Path="tests/ConcurrencyGuard.Tests/ConcurrencyGuard.Tests.csproj" />
+  <Project Path="samples/ConcurrencyGuard.Sample/ConcurrencyGuard.Sample.csproj" />
+</Solution>

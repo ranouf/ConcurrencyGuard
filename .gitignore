@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+**/.dotnet/
+**/.nuget/
+**/.templateengine/
+TestResults/
+artifacts/
+.dotnet/
+.dotnet-runtime8/
+.vs/
+*.user
+*.suo

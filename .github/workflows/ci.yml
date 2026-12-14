@@ -1,0 +1,51 @@
+name: Validate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-pack:
+    runs-on: ubuntu-latest
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: ConcurrencyGuard_Test_2026!
+        ports:
+          - 1433:1433
+    env:
+      CONCURRENCYGUARD_SQLSERVER: Server=127.0.0.1,1433;User Id=sa;Password=ConcurrencyGuard_Test_2026!;Encrypt=True;TrustServerCertificate=True
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Restore
+        run: dotnet restore ConcurrencyGuard.slnx --locked-mode
+      - name: Build
+        run: dotnet build ConcurrencyGuard.slnx --configuration Release --no-restore -warnaserror
+      - name: Check formatting
+        run: dotnet format ConcurrencyGuard.slnx --verify-no-changes --no-restore
+      - name: Test
+        run: dotnet test tests/ConcurrencyGuard.Tests/ConcurrencyGuard.Tests.csproj --configuration Release --no-build --no-restore --logger trx --results-directory TestResults
+      - name: Pack
+        run: dotnet pack ConcurrencyGuard.slnx --configuration Release --no-build --no-restore --output artifacts
+      - name: Upload test results and packages
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: concurrencyguard-validation
+          path: |
+            TestResults/*.trx
+            artifacts/*.nupkg
+            artifacts/*.snupkg
+          if-no-files-found: warn
