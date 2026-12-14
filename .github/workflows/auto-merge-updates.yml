@@ -37,10 +37,28 @@ jobs:
             echo 'The validated commit is not the current head of a ready Dependabot PR to main.'
             exit 0
           fi
-          state=$(gh pr view "$pr" --json mergeStateStatus --jq '.mergeStateStatus')
+          for attempt in 1 2 3; do
+            state=$(gh pr view "$pr" --json mergeStateStatus --jq '.mergeStateStatus')
+            if [[ "$state" == 'CLEAN' || "$state" == 'BEHIND' || "$state" == 'DIRTY' ]]; then
+              break
+            fi
+            sleep 5
+          done
+          if [[ "$state" == 'BEHIND' ]]; then
+            echo "Dependabot PR #$pr needs a fresh validation against main after Dependabot rebases it."
+            exit 0
+          fi
           if [[ "$state" != 'CLEAN' ]]; then
-            echo "Dependabot PR #$pr cannot merge: $state. Update the branch and rerun validation." >&2
+            echo "::error::Dependabot PR #$pr cannot merge: $state. Update the branch and rerun validation." >&2
             exit 1
           fi
-          gh pr merge "$pr" --squash --match-head-commit "$HEAD_SHA"
+          if ! gh pr merge "$pr" --squash --match-head-commit "$HEAD_SHA"; then
+            state=$(gh pr view "$pr" --json mergeStateStatus --jq '.mergeStateStatus')
+            if [[ "$state" == 'BEHIND' ]]; then
+              echo "Dependabot PR #$pr became behind main while merging; waiting for a new validation."
+              exit 0
+            fi
+            echo "::error::Dependabot PR #$pr failed to merge: $state." >&2
+            exit 1
+          fi
           gh workflow run release.yml --ref main -f publish=true

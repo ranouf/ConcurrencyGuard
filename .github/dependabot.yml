@@ -6,7 +6,7 @@ updates:
       - /tests/*
       - /samples/*
     schedule:
-      interval: weekly
+      interval: daily
     open-pull-requests-limit: 5
     assignees:
       - ranouf
@@ -16,7 +16,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
     open-pull-requests-limit: 5
     assignees:
       - ranouf
