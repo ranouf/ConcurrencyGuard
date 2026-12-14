@@ -13,6 +13,62 @@ namespace ConcurrencyGuard.Tests;
 
 public sealed class EfRegistrationTests
 {
+    [Fact]
+    public async Task Base_resource_precondition_accepts_a_modified_derived_entity()
+    {
+        var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using (connection)
+        {
+            var accessor = new MutablePreconditionAccessor();
+            var interceptor = new ConcurrencySaveChangesInterceptor(accessor, new EmptyDispatcher());
+            var options = new DbContextOptionsBuilder<InheritedContext>()
+                .UseSqlite(connection)
+                .AddInterceptors(interceptor)
+                .Options;
+            await using var db = new InheritedContext(options);
+            await db.Database.EnsureCreatedAsync();
+            var entity = new DerivedResource { Id = Guid.NewGuid(), Name = "Before", Version = Guid.NewGuid().ToByteArray() };
+            db.Resources.Add(entity);
+            await db.SaveChangesAsync();
+
+            accessor.Current = new ConcurrencyPrecondition(typeof(InheritedContext), typeof(BaseResource), entity.Id.ToString(), null);
+            entity.Name = "After";
+            var error = await Assert.ThrowsAsync<ConcurrencyPreconditionException>(() => db.SaveChangesAsync());
+            Assert.Equal(428, error.StatusCode);
+        }
+    }
+
+    private sealed class MutablePreconditionAccessor : IConcurrencyPreconditionAccessor
+    {
+        public ConcurrencyPrecondition? Current { get; set; }
+    }
+
+    private sealed class EmptyDispatcher : IConcurrencyGuardInterceptorDispatcher
+    {
+        public IReadOnlyList<IConcurrencyGuardInterceptor> ForContext(Type dbContextType) => [];
+    }
+
+    public abstract class BaseResource : IConcurrencyEntity
+    {
+        public Guid Id { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public byte[] Version { get; set; } = [];
+    }
+
+    public sealed class DerivedResource : BaseResource;
+
+    public sealed class InheritedContext(DbContextOptions<InheritedContext> options) : DbContext(options)
+    {
+        public DbSet<BaseResource> Resources => Set<BaseResource>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<BaseResource>().Property(entity => entity.Version).IsConcurrencyToken();
+            modelBuilder.Entity<DerivedResource>();
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
