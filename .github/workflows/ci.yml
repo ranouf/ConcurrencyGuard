@@ -24,7 +24,7 @@ jobs:
       CONCURRENCYGUARD_SQLSERVER: Server=127.0.0.1,1433;User Id=sa;Password=ConcurrencyGuard_Test_2026!;Encrypt=True;TrustServerCertificate=True
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
             8.0.x
