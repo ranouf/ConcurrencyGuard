@@ -1,6 +1,6 @@
-# ConcurrencyGuard architecture proposal
+# ConcurrencyGuard technical reference
 
-Status: accepted architecture, preview implementation. The same two-call registration is used on .NET 8 and .NET 10.
+This document describes the current implementation. The same two-call registration is used on .NET 8 and .NET 10. For application setup and runnable examples, see the [consumer guide](../README.md).
 
 ## Developer contract
 
@@ -64,10 +64,8 @@ A no-tracking query, detached result, or direct SQL DTO projection has no recove
 
 `If-None-Match` on GET/HEAD can return 304. Missing required `If-Match` returns 428, malformed syntax 400, and a failed precondition 412. RFC 9110 section 9.3.4 prohibits an automatic ETag on a successful PUT when the request representation was transformed before storage, so the unified attribute does not emit one on PUT.
 
-## Limits and verification
+## Limits
 
 The first version supports one protected modified entity and one effective protected SaveChanges per HTTP mutation. Background saves retain normal EF Core optimistic concurrency. `ExecuteUpdate`, `ExecuteDelete`, raw SQL, bulk writes, context pooling, and detached updates bypass the automatic SaveChanges path. An independent design-time factory must call `UseConcurrencyGuard()`; factory-created runtime contexts require separate validation.
 
-Tests on .NET 8 and .NET 10 cover marker discovery, SQL Server shadow/CLR rowversion and migration operations, atomic stale/concurrent updates, native controller and Minimal API results, `Ok()` and DTO responses, 304/400/412/428/404, explicit no-tracking token association, multiple contexts, and background operations. CI restores, builds, checks formatting, tests with SQL Server, and packs the four NuGet packages. Publication is manual behind a GitHub environment.
-
-See [ADR 0003](adr/0003-response-etags-and-tracking.md) for response token selection and [ADR 0004](adr/0004-registration-and-hosting.md) for EF Core registration.
+CI restores, builds, checks formatting, tests against SQL Server, and packs the four NuGet packages. Publication is manual behind a GitHub environment.
