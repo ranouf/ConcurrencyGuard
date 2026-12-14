@@ -7,7 +7,7 @@ ConcurrencyGuard adds EF Core optimistic concurrency and HTTP ETags to ASP.NET C
 Most applications need `ConcurrencyGuard.AspNetCore` and the EF Core SQL Server provider:
 
 ```bash
-dotnet add package ConcurrencyGuard.AspNetCore --version 0.1.0-preview.1
+dotnet add package ConcurrencyGuard.AspNetCore
 dotnet add package Microsoft.EntityFrameworkCore.SqlServer --version 10.0.16
 ```
 
