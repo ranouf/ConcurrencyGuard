@@ -17,6 +17,24 @@ namespace ConcurrencyGuard.Tests;
 public sealed class HttpTests
 {
     [Fact]
+    public async Task Base_resource_route_emits_etag_for_derived_entity()
+    {
+        await using var fixture = await Fixture.Create();
+        var response = await fixture.Client.GetAsync($"/resources/{fixture.Id}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var tag = response.Headers.ETag?.ToString();
+        Assert.NotNull(tag);
+
+        var update = new HttpRequestMessage(HttpMethod.Put, $"/resources/{fixture.Id}") { Content = JsonContent("Updated") };
+        update.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(update)).StatusCode);
+
+        var stale = new HttpRequestMessage(HttpMethod.Put, $"/resources/{fixture.Id}") { Content = JsonContent("Stale") };
+        stale.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
+    }
+
+    [Fact]
     public async Task Native_controller_results_emit_etag_and_reject_stale_update()
     {
         await using var fixture = await Fixture.Create();
@@ -295,11 +313,25 @@ public sealed class HttpTests
 
     public sealed record ProductDto(Guid Id, string Name);
 
+    public abstract class BaseResource : IConcurrencyEntity
+    {
+        public Guid Id { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public byte[] Version { get; set; } = [];
+    }
+
+    public sealed class DerivedResource : BaseResource;
+
     public sealed class TestContext(DbContextOptions<TestContext> options) : DbContext(options)
     {
         public DbSet<Product> Products => Set<Product>();
-        protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+        public DbSet<BaseResource> Resources => Set<BaseResource>();
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
             modelBuilder.Entity<Product>().Property(product => product.Version).IsConcurrencyToken();
+            modelBuilder.Entity<BaseResource>().Property(resource => resource.Version).IsConcurrencyToken();
+            modelBuilder.Entity<DerivedResource>();
+        }
     }
 
     public sealed class SecondaryContext(DbContextOptions<SecondaryContext> options) : DbContext(options)
@@ -382,6 +414,7 @@ public sealed class HttpTests
             var otherId = Guid.NewGuid();
             db.Products.Add(new Product { Id = id, Name = "Original", Version = Guid.NewGuid().ToByteArray() });
             db.Products.Add(new Product { Id = otherId, Name = "Second", Version = Guid.NewGuid().ToByteArray() });
+            db.Resources.Add(new DerivedResource { Id = id, Name = "Original", Version = Guid.NewGuid().ToByteArray() });
             await db.SaveChangesAsync();
             return new Fixture(connection, server, id, otherId);
         }
@@ -443,6 +476,31 @@ public sealed class HttpTests
             recorder.Add(new Observation("Conflict", _instanceId, Kind: context.Kind));
             return ValueTask.CompletedTask;
         }
+    }
+}
+
+[ApiController]
+[Route("resources")]
+public sealed class ResourcesController(HttpTests.TestContext db) : ControllerBase
+{
+    [HttpGet("{id:guid}")]
+    [ConcurrencyETag(typeof(HttpTests.BaseResource), ContextType = typeof(HttpTests.TestContext))]
+    public async Task<IActionResult> Get(Guid id)
+    {
+        var resource = await db.Resources.FindAsync(id);
+        return resource is null ? NotFound() : Ok(resource);
+    }
+
+    [HttpPut("{id:guid}")]
+    [ConcurrencyETag(typeof(HttpTests.BaseResource), ContextType = typeof(HttpTests.TestContext))]
+    public async Task<IActionResult> Put(Guid id, [FromBody] string name)
+    {
+        var resource = await db.Resources.FindAsync(id);
+        if (resource is null) return NotFound();
+        resource.Name = name;
+        resource.Version = Guid.NewGuid().ToByteArray();
+        await db.SaveChangesAsync();
+        return NoContent();
     }
 }
 

@@ -59,7 +59,7 @@ public sealed class ConcurrencySaveChangesInterceptor(
         if (candidates.Length != 1)
             throw new InvalidOperationException("The request modifies multiple protected entities; explicitly identify the resource before saving.");
         var target = candidates[0];
-        if (target.Metadata.ClrType != precondition.EntityType || !KeyMatches(target, precondition.Key))
+        if (!precondition.EntityType.IsAssignableFrom(target.Metadata.ClrType) || !KeyMatches(target, precondition.Key))
             throw new InvalidOperationException("The modified entity does not match the resource identified by the HTTP route.");
 
         if (precondition.Tags is null)
