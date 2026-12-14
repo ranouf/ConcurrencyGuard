@@ -2,9 +2,16 @@
 
 ConcurrencyGuard adds EF Core optimistic concurrency and HTTP ETags to ASP.NET Core applications on .NET 8 and .NET 10. For SQL Server, mapped entities implementing the empty `IConcurrencyEntity` marker receive a shadow `RowVersion` unless an explicit concurrency token already exists. No base class or CLR `RowVersion` property is required.
 
-The source is a preview implementation. NuGet publication is manual.
+## Install
 
-Reference `ConcurrencyGuard.AspNetCore` and the EF Core SQL Server provider. The ASP.NET Core package brings in `ConcurrencyGuard.EntityFrameworkCore` and `ConcurrencyGuard.Core`.
+Most applications need `ConcurrencyGuard.AspNetCore` and the EF Core SQL Server provider:
+
+```bash
+dotnet add package ConcurrencyGuard.AspNetCore --version 0.1.0-preview.1
+dotnet add package Microsoft.EntityFrameworkCore.SqlServer --version 10.0.16
+```
+
+The commands above are for a .NET 10 application. Use SQL Server provider version `8.0.34` for .NET 8. The ASP.NET Core package brings in `ConcurrencyGuard.EntityFrameworkCore` and `ConcurrencyGuard.Core`. Install `ConcurrencyGuard.OpenApi` at the same version only if your application generates OpenAPI documents. All four packages target .NET 8 and .NET 10.
 
 ## Registration
 
@@ -167,4 +174,4 @@ dotnet test tests/ConcurrencyGuard.Tests/ConcurrencyGuard.Tests.csproj --configu
 dotnet pack ConcurrencyGuard.Pack.slnx --configuration Release --no-restore
 ```
 
-Set `CONCURRENCYGUARD_SQLSERVER` to a SQL Server connection string without `Database` to run the real SQL Server integration tests. They create and delete a uniquely named database. See the [sample application](samples/ConcurrencyGuard.Sample/README.md) for a runnable setup and the [release procedure](docs/RELEASING.md) for package maintainers.
+Set `CONCURRENCYGUARD_SQLSERVER` to a SQL Server connection string without `Database` to run the real SQL Server integration tests. They create and delete a uniquely named database. See the [sample application](https://github.com/ranouf/ConcurrencyGuard/tree/main/samples/ConcurrencyGuard.Sample) for a runnable setup and the [release procedure](https://github.com/ranouf/ConcurrencyGuard/blob/main/docs/RELEASING.md) for package maintainers. Report issues through the [GitHub issue tracker](https://github.com/ranouf/ConcurrencyGuard/issues).

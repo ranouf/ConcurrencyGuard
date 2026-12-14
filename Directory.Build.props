@@ -18,6 +18,7 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>Initial preview: SQL Server rowversion, HTTP conditional requests, observation hooks, and OpenAPI integration. See https://github.com/ranouf/ConcurrencyGuard/blob/main/CHANGELOG.md.</PackageReleaseNotes>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
