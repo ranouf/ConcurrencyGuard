@@ -66,6 +66,29 @@ public sealed class EfRegistrationTests
     }
 
     [Fact]
+    public void Observer_registration_is_scoped_and_idempotent()
+    {
+        var services = new ServiceCollection();
+        services.AddConcurrencyGuard<TestContext>(options => options.AddInterceptor<NoopObserver>());
+        services.AddConcurrencyGuard<TestContext>(options => options.AddInterceptor<NoopObserver>());
+        using var provider = services.BuildServiceProvider(validateScopes: true);
+        using var scope = provider.CreateScope();
+        var dispatcher = scope.ServiceProvider.GetRequiredService<IConcurrencyGuardInterceptorDispatcher>();
+        Assert.Single(dispatcher.ForContext(typeof(TestContext)));
+        Assert.Same(scope.ServiceProvider.GetRequiredService<NoopObserver>(), dispatcher.ForContext(typeof(TestContext))[0]);
+    }
+
+    [Fact]
+    public void Observer_registration_rejects_singleton_lifetime()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<NoopObserver>();
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            services.AddConcurrencyGuard<TestContext>(options => options.AddInterceptor<NoopObserver>()));
+        Assert.Contains("must be scoped", error.Message);
+    }
+
+    [Fact]
     public async Task Missing_options_call_fails_at_host_start()
     {
         using var host = new HostBuilder().ConfigureServices(services =>
@@ -93,6 +116,8 @@ public sealed class EfRegistrationTests
         public Guid Id { get; set; }
         public string Name { get; set; } = string.Empty;
     }
+
+    public sealed class NoopObserver : ConcurrencyGuardInterceptor;
 
     public sealed class ExistingToken : IConcurrencyEntity
     {

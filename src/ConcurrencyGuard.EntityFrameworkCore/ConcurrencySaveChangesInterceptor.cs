@@ -6,12 +6,15 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 namespace ConcurrencyGuard.EntityFrameworkCore;
 
 /// <summary>Checks an HTTP precondition against EF Core's original concurrency token before writing.</summary>
-public sealed class ConcurrencySaveChangesInterceptor(IConcurrencyPreconditionAccessor accessor) : SaveChangesInterceptor
+public sealed class ConcurrencySaveChangesInterceptor(
+    IConcurrencyPreconditionAccessor accessor,
+    IConcurrencyGuardInterceptorDispatcher observers) : SaveChangesInterceptor
 {
     /// <inheritdoc />
     public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
     {
         Validate(eventData.Context);
+        NotifySaving(eventData.Context);
         return result;
     }
 
@@ -20,7 +23,7 @@ public sealed class ConcurrencySaveChangesInterceptor(IConcurrencyPreconditionAc
         DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
     {
         Validate(eventData.Context);
-        return ValueTask.FromResult(result);
+        return NotifySavingAsync(eventData.Context, result, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -72,6 +75,49 @@ public sealed class ConcurrencySaveChangesInterceptor(IConcurrencyPreconditionAc
         var precondition = accessor.Current;
         if (db is not null && precondition?.ContextType == db.GetType() && precondition.Evaluated)
             precondition.MarkSaved();
+    }
+
+    private void NotifySaving(DbContext? db)
+    {
+        if (db is null) return;
+        var configured = observers.ForContext(db.GetType());
+        if (configured.Count == 0) return;
+        foreach (var entry in db.ChangeTracker.Entries().Where(IsProtectedChange))
+        {
+            var context = SaveContext(db, entry);
+            foreach (var interceptor in configured) interceptor.OnSavingChanges(context);
+        }
+    }
+
+    private async ValueTask<InterceptionResult<int>> NotifySavingAsync(
+        DbContext? db, InterceptionResult<int> result, CancellationToken cancellationToken)
+    {
+        if (db is null) return result;
+        var configured = observers.ForContext(db.GetType());
+        if (configured.Count == 0) return result;
+        foreach (var entry in db.ChangeTracker.Entries().Where(IsProtectedChange))
+        {
+            var context = SaveContext(db, entry);
+            foreach (var interceptor in configured)
+                await interceptor.OnSavingChangesAsync(context, cancellationToken).ConfigureAwait(false);
+        }
+        return result;
+    }
+
+    private static bool IsProtectedChange(EntityEntry entry) =>
+        entry.Entity is IConcurrencyEntity && entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted;
+
+    private ConcurrencySaveContext SaveContext(DbContext db, EntityEntry entry)
+    {
+        var key = entry.Metadata.FindPrimaryKey();
+        var resourceKey = key?.Properties.Count == 1
+            ? Convert.ToString(entry.Property(key.Properties[0].Name).CurrentValue, CultureInfo.InvariantCulture)
+            : null;
+        var precondition = accessor.Current;
+        var hasPrecondition = precondition?.ContextType == db.GetType() && ReferenceEquals(precondition.Entity, entry.Entity);
+        var originalTag = hasPrecondition ? ConcurrencyTokenResolver.GetOriginalETag(entry) : (ETag?)null;
+        return new ConcurrencySaveContext(db.GetType(), entry.Metadata.ClrType, resourceKey,
+            entry.State.ToString(), originalTag, hasPrecondition);
     }
 
     private static bool KeyMatches(EntityEntry entry, string routeKey)

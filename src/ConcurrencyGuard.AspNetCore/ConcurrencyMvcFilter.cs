@@ -9,30 +9,42 @@ using Microsoft.Extensions.DependencyInjection;
 namespace ConcurrencyGuard.AspNetCore;
 
 /// <summary>Integrates native MVC results and SaveChanges with HTTP conditional requests.</summary>
-internal sealed class ConcurrencyMvcFilter<TContext>(IServiceProvider services, ConcurrencyRequestState state, ConcurrencyContextRegistry registry) : IAsyncActionFilter, IAsyncResultFilter
+internal sealed class ConcurrencyMvcFilter<TContext>(
+    IServiceProvider services,
+    ConcurrencyRequestState state,
+    ConcurrencyContextRegistry registry,
+    IConcurrencyGuardInterceptorDispatcher observers) : IAsyncActionFilter, IAsyncResultFilter
     where TContext : DbContext
 {
     /// <inheritdoc />
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
         var attribute = AttributeFor<ConcurrencyETagAttribute>(context);
-        if (attribute is null || !ConcurrencyHttp.IsMutationMethod(context.HttpContext))
+        if (attribute is null)
         {
             await next();
             return;
         }
         if (!AppliesToThisContext(attribute.ContextType)) { await next(); return; }
+        await ConcurrencyGuardObserverNotifications.RequestAsync(observers, context.HttpContext,
+            typeof(TContext), attribute.EntityType, attribute.RouteKey);
+        if (!ConcurrencyHttp.IsMutationMethod(context.HttpContext)) { await next(); return; }
         try
         {
             var precondition = ConcurrencyHttp.Start<TContext>(context.HttpContext, state, attribute.EntityType, attribute.RouteKey);
             var executed = await next();
             if (executed.Exception is DbUpdateConcurrencyException conflict && ConcurrencyHttp.IsTargetConflict(conflict, precondition))
             {
+                await ConcurrencyGuardObserverNotifications.ConflictAsync(observers, context.HttpContext,
+                    typeof(TContext), attribute.EntityType, attribute.RouteKey, ConcurrencyConflictKind.DatabaseConflict);
                 executed.ExceptionHandled = true;
                 executed.Result = ConcurrencyHttp.Problem(new ConcurrencyPreconditionException(412, "The resource changed before the update completed."));
             }
             else if (executed.Exception is ConcurrencyPreconditionException failure)
             {
+                if (failure.StatusCode == 412)
+                    await ConcurrencyGuardObserverNotifications.ConflictAsync(observers, context.HttpContext,
+                        typeof(TContext), attribute.EntityType, attribute.RouteKey, ConcurrencyConflictKind.PreconditionFailed);
                 executed.ExceptionHandled = true;
                 executed.Result = ConcurrencyHttp.Problem(failure);
             }
@@ -69,7 +81,10 @@ internal sealed class ConcurrencyMvcFilter<TContext>(IServiceProvider services, 
             var tag = context.Result is ObjectResult { Value: not null } body && associations.TryGet(body.Value, out var associated)
                 ? associated
                 : ConcurrencyHttp.ResourceTag(db, context.HttpContext, attribute.EntityType, attribute.RouteKey);
-            if (ConcurrencyHttp.IsReadMethod(context.HttpContext) && ConcurrencyHttp.NotModified(context.HttpContext, tag))
+            var notModified = ConcurrencyHttp.IsReadMethod(context.HttpContext) && ConcurrencyHttp.NotModified(context.HttpContext, tag);
+            await ConcurrencyGuardObserverNotifications.ResponseAsync(observers, context.HttpContext,
+                typeof(TContext), attribute.EntityType, attribute.RouteKey, notModified ? 304 : result.StatusCode ?? 200, tag);
+            if (notModified)
             {
                 context.Result = new StatusCodeResult(304);
             }

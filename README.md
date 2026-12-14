@@ -17,6 +17,17 @@ builder.Services.AddDbContext<ApplicationDbContext>((services, options) =>
 
 The same setup works on .NET 8 and .NET 10. Independent design-time factories must call `UseConcurrencyGuard()` in their EF options. Context pooling and factory-created contexts are not yet supported.
 
+### Optional observation interceptor
+
+Register a scoped observer in `Program.cs` when you want audit records, metrics, or breakpoints:
+
+```csharp
+builder.Services.AddConcurrencyGuard<ApplicationDbContext>(options =>
+    options.AddInterceptor<MyGuardInterceptor>());
+```
+
+`MyGuardInterceptor` implements `IConcurrencyGuardInterceptor` or derives from the no-op `ConcurrencyGuardInterceptor` base class. One scoped instance receives `OnRequestAsync`, `OnSavingChanges` or `OnSavingChangesAsync`, `OnResponseAsync`, and `OnConflictAsync` as applicable. The save callbacks also run for background saves; HTTP callbacks only run for guarded endpoints. Callback contexts are read-only snapshots. They cannot change the selected token, suppress an EF write, or turn off `If-Match` validation. An exception thrown by an observer propagates and can abort the operation; keep response observers free of fallible external writes because the database may already be committed.
+
 ## One attribute for reads and writes
 
 ```csharp
