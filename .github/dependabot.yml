@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directories:
+      - /src/*
+      - /tests/*
+      - /samples/*
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    assignees:
+      - ranouf
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    assignees:
+      - ranouf

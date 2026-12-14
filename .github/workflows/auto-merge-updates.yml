@@ -1,0 +1,46 @@
+name: Auto merge validated updates
+
+on:
+  workflow_run:
+    workflows: [Validate]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge-and-release:
+    if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge the current validated Dependabot commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pr=$(gh api "repos/$GH_REPO/commits/$HEAD_SHA/pulls" \
+            --jq '[.[] | select(.state == "open") | .number][0] // empty')
+          if [[ -z "$pr" ]]; then
+            echo 'No open pull request is associated with this validation run.'
+            exit 0
+          fi
+          author=$(gh api "repos/$GH_REPO/pulls/$pr" --jq '.user.login')
+          base=$(gh pr view "$pr" --json baseRefName --jq '.baseRefName')
+          current=$(gh pr view "$pr" --json headRefOid --jq '.headRefOid')
+          draft=$(gh pr view "$pr" --json isDraft --jq '.isDraft')
+          if [[ "$author" != 'dependabot[bot]' || "$base" != 'main' || "$current" != "$HEAD_SHA" || "$draft" != 'false' ]]; then
+            echo 'The validated commit is not the current head of a ready Dependabot PR to main.'
+            exit 0
+          fi
+          state=$(gh pr view "$pr" --json mergeStateStatus --jq '.mergeStateStatus')
+          if [[ "$state" != 'CLEAN' ]]; then
+            echo "Dependabot PR #$pr cannot merge: $state. Update the branch and rerun validation." >&2
+            exit 1
+          fi
+          gh pr merge "$pr" --squash --match-head-commit "$HEAD_SHA"
+          gh workflow run release.yml --ref main -f publish=true
