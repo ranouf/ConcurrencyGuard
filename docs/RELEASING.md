@@ -14,6 +14,8 @@ A push to `main` runs **Publish NuGet**. It validates the version and release no
 
 Inspect the uploaded archives and release notes before approving. After approval, the workflow uses NuGet.org trusted publishing to obtain a short-lived credential, publishes the packages and symbols to NuGet.org, publishes the packages to GitHub Packages, and creates a GitHub Release containing the archives and notes. Configure the NuGet.org trusted publisher for owner `ranouf`, repository `ConcurrencyGuard`, workflow file `release.yml`, and environment `nuget-publish` before the first approval.
 
+GitHub Packages initially creates packages with private visibility. After publication, check that all four packages are linked to this repository and set their visibility to public if they should be discoverable there. This is separate from their NuGet.org visibility.
+
 To validate an existing tag without publishing, run **Publish NuGet** manually with that tag and `publish=false`. To retry a failed publication, run it with the same tag and `publish=true`; the environment approval still applies. The workflow rejects a tag whose version differs from `Directory.Build.props` or whose commit is not on `main`.
 
 Do not move a release tag to another commit or reuse a version for changed package contents. Make a new version instead.

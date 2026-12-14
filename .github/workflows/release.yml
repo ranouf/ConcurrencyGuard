@@ -126,18 +126,28 @@ jobs:
           for package_id in Core EntityFrameworkCore AspNetCore OpenApi; do
             dotnet nuget push "artifacts/ConcurrencyGuard.$package_id.$RELEASE_VERSION.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
           done
-      - name: Publish to GitHub Packages
+      - name: Configure GitHub Packages
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '<configuration><packageSources /></configuration>\n' > "$RUNNER_TEMP/github-nuget.config"
+          dotnet nuget add source https://nuget.pkg.github.com/ranouf/index.json --name github --username "$GITHUB_ACTOR" --password "$GITHUB_TOKEN" --store-password-in-clear-text --configfile "$RUNNER_TEMP/github-nuget.config"
+      - name: Publish to GitHub Packages
+        shell: bash
+        env:
           RELEASE_VERSION: ${{ needs.validate-and-pack.outputs.version }}
         run: |
           for package_id in Core EntityFrameworkCore AspNetCore OpenApi; do
-            dotnet nuget push "artifacts/ConcurrencyGuard.$package_id.$RELEASE_VERSION.nupkg" --source https://nuget.pkg.github.com/ranouf/index.json --api-key "$GITHUB_TOKEN" --skip-duplicate --no-symbols
+            dotnet nuget push "artifacts/ConcurrencyGuard.$package_id.$RELEASE_VERSION.nupkg" --source github --configfile "$RUNNER_TEMP/github-nuget.config" --skip-duplicate --no-symbols
           done
+      - name: Remove GitHub Packages credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/github-nuget.config"
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ranouf/ConcurrencyGuard
           RELEASE_TAG: ${{ needs.validate-and-pack.outputs.tag }}
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
