@@ -31,6 +31,12 @@ jobs:
           if [[ -z "$failed_steps" ]]; then
             failed_steps='- The workflow failed before a job reported a failed step.'
           fi
+          failure_details=$(gh run view "$RUN_ID" --repo "$GH_REPO" --log-failed 2>/dev/null \
+            | grep -E '(error |error:|cannot merge:|##\[error\])' \
+            | tail -n 10 || true)
+          if [[ -z "$failure_details" ]]; then
+            failure_details='No error excerpt was available. Open the workflow logs for details.'
+          fi
           cat > failure.md <<EOF
           The automated dependency update, validation, or publication failed on branch \`$HEAD_BRANCH\`.
 
@@ -38,6 +44,11 @@ jobs:
 
           Failed jobs and steps:
           $failed_steps
+
+          Error excerpt:
+          \`\`\`text
+          $failure_details
+          \`\`\`
 
           [Open the workflow run and logs]($RUN_URL).
 
