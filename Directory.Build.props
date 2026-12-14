@@ -19,7 +19,7 @@
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>concurrencyguard.png</PackageIcon>
-    <PackageReleaseNotes>Initial release: SQL Server rowversion, HTTP conditional requests, observation hooks, and OpenAPI integration. See https://github.com/ranouf/ConcurrencyGuard/blob/main/CHANGELOG.md.</PackageReleaseNotes>
+    <PackageReleaseNotes Condition="'$(PackageReleaseNotes)' == ''">Initial release: SQL Server rowversion, HTTP conditional requests, observation hooks, and OpenAPI integration. See https://github.com/ranouf/ConcurrencyGuard/blob/main/CHANGELOG.md.</PackageReleaseNotes>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
