@@ -22,11 +22,13 @@ public static class ConcurrencyGuardOpenApiExtensions
         services.AddOpenApi(options => options.AddOperationTransformer(async (operation, context, cancellationToken) =>
         {
             var metadata = context.Description.ActionDescriptor.EndpointMetadata;
-            var generates = metadata.OfType<IGenerateETagMetadata>().Any();
-            var requires = metadata.OfType<IRequireETagMetadata>().Any();
-            if (!generates && !requires) return;
             var method = context.Description.HttpMethod ?? string.Empty;
             var read = HttpMethods.IsGet(method) || HttpMethods.IsHead(method);
+            var generates = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
+                            (read || HttpMethods.IsPost(method));
+            var requires = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
+                           (HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method));
+            if (!generates && !requires) return;
             operation.Responses ??= new OpenApiResponses();
             if (generates)
             {
@@ -86,11 +88,13 @@ public static class ConcurrencyGuardOpenApiExtensions
         public void Apply(OpenApiOperation operation, OperationFilterContext context)
         {
             var metadata = context.ApiDescription.ActionDescriptor.EndpointMetadata;
-            var generates = metadata.OfType<IGenerateETagMetadata>().Any();
-            var requires = metadata.OfType<IRequireETagMetadata>().Any();
-            if (!generates && !requires) return;
             var method = context.ApiDescription.HttpMethod ?? string.Empty;
             var read = HttpMethods.IsGet(method) || HttpMethods.IsHead(method);
+            var generates = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
+                            (read || HttpMethods.IsPost(method));
+            var requires = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
+                           (HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method));
+            if (!generates && !requires) return;
             if (generates)
             {
                 if (read) AddHeaderParameter(operation, "If-None-Match", false);

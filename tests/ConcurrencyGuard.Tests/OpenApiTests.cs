@@ -37,8 +37,8 @@ public sealed class OpenApiTests
                 app.UseEndpoints(endpoints =>
                 {
                     endpoints.MapControllers();
-                    endpoints.MapGet("/guarded/{id}", (int id) => Results.Ok(id)).WithETag<DummyContext>();
-                    endpoints.MapPut("/guarded/{id}", (int id) => Results.NoContent()).RequireETag<DummyContext, DummyEntity>();
+                    endpoints.MapGet("/guarded/{id}", (int id) => Results.Ok(id)).WithConcurrencyETag<DummyContext, DummyEntity>();
+                    endpoints.MapPut("/guarded/{id}", (int id) => Results.NoContent()).WithConcurrencyETag<DummyContext, DummyEntity>();
                     endpoints.MapGet("/unrelated", () => Results.Ok("ok"));
 #if NET10_0
                     endpoints.MapOpenApi();
@@ -64,6 +64,9 @@ public sealed class OpenApiTests
         var controllerPut = paths.GetProperty("/products/{id}").GetProperty("put");
         Assert.Contains(controllerGet.GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-None-Match");
         Assert.True(controllerPut.GetProperty("responses").TryGetProperty("412", out _));
+        var combined = paths.GetProperty("/products/{id}/combined");
+        Assert.Contains(combined.GetProperty("get").GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-None-Match");
+        Assert.Contains(combined.GetProperty("put").GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-Match");
         var unrelated = paths.GetProperty("/unrelated").GetProperty("get");
         Assert.False(unrelated.TryGetProperty("parameters", out var unrelatedParameters) &&
                      unrelatedParameters.EnumerateArray().Any(parameter => parameter.GetProperty("name").GetString() is "If-Match" or "If-None-Match"));
@@ -80,6 +83,8 @@ public sealed class OpenApiTests
         Assert.Contains("application/problem+json", put.Responses["412"].Content.Keys);
         Assert.Contains(swagger.Paths["/products/{id}"].Operations[OperationType.Get].Parameters, parameter => parameter.Name == "If-None-Match");
         Assert.Contains("412", swagger.Paths["/products/{id}"].Operations[OperationType.Put].Responses.Keys);
+        Assert.Contains(swagger.Paths["/products/{id}/combined"].Operations[OperationType.Get].Parameters, parameter => parameter.Name == "If-None-Match");
+        Assert.Contains(swagger.Paths["/products/{id}/combined"].Operations[OperationType.Put].Parameters, parameter => parameter.Name == "If-Match");
         Assert.DoesNotContain(swagger.Paths["/unrelated"].Operations[OperationType.Get].Parameters,
             parameter => parameter.Name is "If-Match" or "If-None-Match");
 #endif

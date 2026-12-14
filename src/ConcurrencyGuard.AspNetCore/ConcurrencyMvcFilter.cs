@@ -2,6 +2,7 @@ using System.Reflection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -14,11 +15,16 @@ internal sealed class ConcurrencyMvcFilter<TContext>(IServiceProvider services, 
     /// <inheritdoc />
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        var requirement = AttributeFor<RequireETagAttribute>(context);
-        if (requirement is null || !AppliesToThisContext(requirement.ContextType)) { await next(); return; }
+        var attribute = AttributeFor<ConcurrencyETagAttribute>(context);
+        if (attribute is null || !ConcurrencyHttp.IsMutationMethod(context.HttpContext))
+        {
+            await next();
+            return;
+        }
+        if (!AppliesToThisContext(attribute.ContextType)) { await next(); return; }
         try
         {
-            var precondition = ConcurrencyHttp.Start<TContext>(context.HttpContext, state, requirement.EntityType, requirement.RouteKey);
+            var precondition = ConcurrencyHttp.Start<TContext>(context.HttpContext, state, attribute.EntityType, attribute.RouteKey);
             var executed = await next();
             if (executed.Exception is DbUpdateConcurrencyException conflict && ConcurrencyHttp.IsTargetConflict(conflict, precondition))
             {
@@ -48,17 +54,21 @@ internal sealed class ConcurrencyMvcFilter<TContext>(IServiceProvider services, 
     /// <inheritdoc />
     public async Task OnResultExecutionAsync(ResultExecutingContext context, ResultExecutionDelegate next)
     {
-        var generation = AttributeFor<GenerateETagAttribute>(context);
-        if (generation is null || !AppliesToThisContext(generation.ContextType) || !ConcurrencyHttp.CanEmitTag(context.HttpContext) ||
-            context.Result is not ObjectResult { Value: not null } result || result.StatusCode is < 200 or >= 300)
+        var attribute = AttributeFor<ConcurrencyETagAttribute>(context);
+        if (attribute is null || !ConcurrencyHttp.CanEmitTag(context.HttpContext) ||
+            !AppliesToThisContext(attribute.ContextType) ||
+            context.Result is not IStatusCodeActionResult result || result.StatusCode is < 200 or >= 300)
         {
             await next();
             return;
         }
         try
         {
-            var tag = ConcurrencyHttp.ResponseTag(services.GetRequiredService<TContext>(), result.Value,
-                services.GetRequiredService<IETagAssociation>());
+            var db = services.GetRequiredService<TContext>();
+            var associations = services.GetRequiredService<IETagAssociation>();
+            var tag = context.Result is ObjectResult { Value: not null } body && associations.TryGet(body.Value, out var associated)
+                ? associated
+                : ConcurrencyHttp.ResourceTag(db, context.HttpContext, attribute.EntityType, attribute.RouteKey);
             if (ConcurrencyHttp.IsReadMethod(context.HttpContext) && ConcurrencyHttp.NotModified(context.HttpContext, tag))
             {
                 context.Result = new StatusCodeResult(304);

@@ -3,5 +3,4 @@
   <Project Path="src/ConcurrencyGuard.EntityFrameworkCore/ConcurrencyGuard.EntityFrameworkCore.csproj" />
   <Project Path="src/ConcurrencyGuard.AspNetCore/ConcurrencyGuard.AspNetCore.csproj" />
   <Project Path="src/ConcurrencyGuard.OpenApi/ConcurrencyGuard.OpenApi.csproj" />
-  <Project Path="src/ConcurrencyGuard.AutoMapper/ConcurrencyGuard.AutoMapper.csproj" />
 </Solution>
