@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using System.Globalization;
 
 namespace ConcurrencyGuard.AspNetCore;
 
@@ -27,15 +28,32 @@ internal static class ConcurrencyHttp
         return precondition;
     }
 
-    public static ETag ResponseTag<TContext>(TContext db, object value, IETagAssociation associations) where TContext : DbContext
+    public static ETag ResourceTag<TContext>(TContext db, HttpContext http, Type entityType, string routeKey) where TContext : DbContext
     {
-        if (associations.TryGet(value, out var explicitTag)) return explicitTag;
-        if (value is not IConcurrencyEntity)
-            throw new InvalidOperationException("GenerateETag requires a mapped IConcurrencyEntity result or an explicit token association.");
-        var matches = db.ChangeTracker.Entries().Where(entry => ReferenceEquals(entry.Entity, value) && entry.State != EntityState.Detached).ToArray();
-        if (matches.Length != 1)
-            throw new InvalidOperationException("The returned entity is not uniquely tracked. A no-tracking, DTO, or detached result needs explicit token association.");
-        return ConcurrencyTokenResolver.GetCurrentETag(matches[0]);
+        if (!typeof(IConcurrencyEntity).IsAssignableFrom(entityType))
+            throw new InvalidOperationException($"{entityType.Name} does not implement IConcurrencyEntity.");
+        if (db.Model.FindEntityType(entityType) is null)
+            throw new InvalidOperationException($"{entityType.Name} is not mapped by {typeof(TContext).Name}.");
+        var hasRouteKey = http.Request.RouteValues.TryGetValue(routeKey, out var routeValue) && routeValue is not null;
+        var candidates = db.ChangeTracker.Entries()
+            .Where(entry => entry.Metadata.ClrType == entityType && entry.State != EntityState.Detached &&
+                            (!hasRouteKey || ResourceKeyMatches(entry, routeValue!)))
+            .ToArray();
+        if (candidates.Length != 1)
+            throw new InvalidOperationException("ConcurrencyETag requires exactly one tracked resource matching the declared entity type and route key. No database lookup is performed.");
+        return ConcurrencyTokenResolver.GetCurrentETag(candidates[0]);
+    }
+
+    private static bool ResourceKeyMatches(EntityEntry entry, object routeValue)
+    {
+        var key = entry.Metadata.FindPrimaryKey();
+        if (key?.Properties.Count != 1)
+            throw new InvalidOperationException("Automatic response ETags require a single primary-key property.");
+        var actual = entry.Property(key.Properties[0].Name).CurrentValue;
+        if (actual is Guid guid)
+            return Guid.TryParse(Convert.ToString(routeValue, CultureInfo.InvariantCulture), out var parsed) && guid == parsed;
+        return string.Equals(Convert.ToString(actual, CultureInfo.InvariantCulture),
+            Convert.ToString(routeValue, CultureInfo.InvariantCulture), StringComparison.Ordinal);
     }
 
     public static bool IsTargetConflict(DbUpdateConcurrencyException error, ConcurrencyPrecondition? precondition) =>
@@ -57,6 +75,9 @@ internal static class ConcurrencyHttp
     { StatusCode = error.StatusCode, ContentTypes = { "application/problem+json" } };
 
     public static bool IsReadMethod(HttpContext http) => HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method);
+
+    public static bool IsMutationMethod(HttpContext http) =>
+        HttpMethods.IsPut(http.Request.Method) || HttpMethods.IsPatch(http.Request.Method) || HttpMethods.IsDelete(http.Request.Method);
 
     public static bool CanEmitTag(HttpContext http) => IsReadMethod(http) || HttpMethods.IsPost(http.Request.Method);
 

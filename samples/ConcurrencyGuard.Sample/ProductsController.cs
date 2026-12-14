@@ -8,7 +8,7 @@ namespace ConcurrencyGuard.Sample;
 public sealed class ProductsController(ApplicationDbContext db) : ControllerBase
 {
     [HttpGet("{id:guid}")]
-    [GenerateETag]
+    [ConcurrencyETag(typeof(Product))]
     public async Task<IActionResult> Get(Guid id)
     {
         var product = await db.Products.FindAsync(id);
@@ -16,7 +16,7 @@ public sealed class ProductsController(ApplicationDbContext db) : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
-    [RequireETag(typeof(Product))]
+    [ConcurrencyETag(typeof(Product))]
     public async Task<IActionResult> Put(Guid id, UpdateProduct input)
     {
         var product = await db.Products.FindAsync(id);
