@@ -83,7 +83,7 @@ The `RowVersion` is an HTTP validator only when it changes whenever the selected
 dotnet restore ConcurrencyGuard.slnx
 dotnet build ConcurrencyGuard.slnx --configuration Release --no-restore
 dotnet test tests/ConcurrencyGuard.Tests/ConcurrencyGuard.Tests.csproj --configuration Release --no-restore
-dotnet pack src/ConcurrencyGuard.AspNetCore/ConcurrencyGuard.AspNetCore.csproj --configuration Release --no-restore
+dotnet pack ConcurrencyGuard.Pack.slnx --configuration Release --no-restore
 ```
 
 Set `CONCURRENCYGUARD_SQLSERVER` to a SQL Server connection string without `Database` to run the real SQL Server test. It creates and deletes its own uniquely named database. Without that variable, the database test does not run.
