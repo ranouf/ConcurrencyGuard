@@ -46,7 +46,8 @@ Native ASP.NET Core result methods stay unchanged. For a tracked `Product`, the 
 | `ConcurrencyGuard.Core` | Typed token serialization, ETag parsing, comparison, and validation results | BCL only |
 | `ConcurrencyGuard.EntityFrameworkCore` | Marker, model convention, EF metadata/token resolver, SaveChanges interceptor | Core, EF Core 8/10 |
 | `ConcurrencyGuard.AspNetCore` | Minimal registration, request scope, native result handling, controller/Minimal API filters, ProblemDetails | Core, EF integration, ASP.NET Core shared framework |
-| `ConcurrencyGuard.OpenApi` | Describe only opted-in endpoints | ASP.NET Core, native OpenAPI integration; optional Swashbuckle adapter if needed |
+| `ConcurrencyGuard.OpenApi` | Describe only opted-in endpoints | ASP.NET Core, native OpenAPI on .NET 10 or Swashbuckle on .NET 8 |
+| `ConcurrencyGuard.AutoMapper` | Associate a tracked entity's EF token with a mapped marker DTO | ASP.NET Core, AutoMapper |
 
 The HTTP layer must not query a database implicitly. The EF layer must not call `SaveChanges` or retry conflicts. It consumes a precondition abstraction from Core, not `HttpContext`. A tracked original token already participates in EF Core's atomic SQL check; the interceptor only changes `OriginalValue` when a trustworthy explicitly supplied token must be applied.
 
@@ -100,7 +101,7 @@ For `Ok(product)` and equivalent native results, the result filter locates the e
 | Tracked marker entity returned directly | Yes, if one matching tracked entry and suitable token | Read the EF entry's current token |
 | Same entity after SaveChanges | Conditional on method and result | Read the refreshed token only when HTTP permits a validator |
 | `AsNoTracking()` entity | No | Use a tracking query or explicitly project and associate the token |
-| AutoMapper mapped DTO | No by default | Associate the source token explicitly at the HTTP boundary |
+| AutoMapper mapped DTO | With the optional tracked-source mapping action | Configure `AfterMap`, use the request DI scope, and mark the DTO; untracked sources require explicit projection and association |
 | `ProjectTo()` or manual DTO projection | No by default | Include the token in the projection and associate it explicitly |
 | Detached entity | No by default | Supply a verified token explicitly |
 | Several matching entries or contexts | No | Configure resource/context association; fail closed for a required ETag |
@@ -118,7 +119,7 @@ RFC 9110 section 9.3.4 forbids a validator in a successful PUT response unless t
 | `net8.0` | 8.x | 8.x | Shadow/CLR RowVersion and application-managed token |
 | `net10.0` | 10.x | 10.x | Shadow/CLR RowVersion and application-managed token |
 
-The EF package uses framework-conditional EF Core dependencies, while the Core package stays independent. The approved explicit options callback works on both targets. The optional native OpenAPI adapter has not yet been implemented. NuGet packages build locally, but no package has been published.
+The EF package uses framework-conditional EF Core dependencies, while the Core package stays independent. The approved explicit options callback works on both targets. Optional OpenAPI and AutoMapper adapters are implemented. NuGet packages build locally, but no package has been published.
 
 ## Technical risks and decisions
 
@@ -130,7 +131,8 @@ The EF package uses framework-conditional EF Core dependencies, while the Core p
 6. HTTP conditional behavior must preserve normal 404/authorization semantics and use the RFC precedence rules.
 7. The approved two-call registration must install the EF convention, interceptor, and MVC filters. Minimal API endpoint filters require endpoint or route-group attachment; an attribute or DI registration alone does not attach them. The preview handles its own conditional-request errors in these filters; a global `IExceptionHandler` adapter remains optional future work.
 8. An EF Core model convention installed through an options extension must be present in migrations design time and compatible with compiled models. Scoped `AddDbContext` is the initial target; pooling and factory-created contexts need separate validation.
-9. One protected SaveChanges per request, no-op mutations, multiple contexts, wildcard preconditions, and external transactions need explicit failure semantics so the library does not claim protection it did not provide.
+9. An AutoMapper DTO marker does not preserve a shadow value. Tracked entity-to-DTO `Map` can associate the source token with an explicit mapping action; `ProjectTo` and no-tracking sources require an explicit token projection and association.
+10. One protected SaveChanges per request, no-op mutations, multiple contexts, wildcard preconditions, and external transactions need explicit failure semantics so the library does not claim protection it did not provide.
 
 ## Required integration evidence
 

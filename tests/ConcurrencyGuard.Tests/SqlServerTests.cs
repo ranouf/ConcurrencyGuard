@@ -1,5 +1,6 @@
 using AutoMapper;
 using AutoMapper.QueryableExtensions;
+using ConcurrencyGuard.AutoMapper;
 using ConcurrencyGuard.AspNetCore;
 using ConcurrencyGuard.EntityFrameworkCore;
 using Microsoft.AspNetCore.Builder;
@@ -86,6 +87,7 @@ public sealed class SqlServerTests
                     httpServices.AddRouting();
                     httpServices.AddControllers().AddApplicationPart(typeof(SqlProductsController).Assembly);
                     httpServices.AddConcurrencyGuard<TestContext>();
+                    httpServices.AddConcurrencyGuardAutoMapper();
                     httpServices.AddDbContext<TestContext>((sp, options) => options.UseSqlServer(connection).UseConcurrencyGuard(sp));
                 })
                 .Configure(app =>
@@ -111,9 +113,20 @@ public sealed class SqlServerTests
             var noTrackingError = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetAsync($"/sql-products/{id}/no-tracking"));
             Assert.Contains("not uniquely tracked", noTrackingError.Message);
             var mappedError = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetAsync($"/sql-products/{id}/automapper"));
-            Assert.Contains("explicit token association", mappedError.Message);
+            Assert.Contains("not uniquely tracked", mappedError.Message);
             var projectToError = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetAsync($"/sql-products/{id}/project-to"));
-            Assert.Contains("explicit token association", projectToError.Message);
+            Assert.Contains("not uniquely tracked", projectToError.Message);
+            var mappedResponse = await client.GetAsync($"/sql-products/{id}/automapper-associated");
+            Assert.Equal(httpTag, mappedResponse.Headers.ETag?.ToString());
+            var mappedPut = new HttpRequestMessage(HttpMethod.Put, $"/sql-products/{id}/automapper")
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new MappedProductDto { Id = id, Name = "Mapped update" })
+            };
+            mappedPut.Headers.TryAddWithoutValidation("If-Match", httpTag);
+            Assert.Equal(System.Net.HttpStatusCode.NoContent, (await client.SendAsync(mappedPut)).StatusCode);
+            var mappedUpdated = await client.GetAsync($"/sql-products/{id}");
+            Assert.NotEqual(httpTag, mappedUpdated.Headers.ETag?.ToString());
+            httpTag = mappedUpdated.Headers.ETag!.ToString();
             var detachedRequest = new HttpRequestMessage(HttpMethod.Put, $"/sql-products/{id}/detached")
             {
                 Content = new StringContent("\"Detached\"", System.Text.Encoding.UTF8, "application/json")
@@ -187,6 +200,11 @@ public sealed class SqlServerTests
 public sealed class SqlProductsController(SqlServerTests.TestContext db, IETagAssociation associations) : ControllerBase
 {
     private static readonly MapperConfiguration Mapping = new(cfg => cfg.CreateMap<SqlServerTests.Product, MappedProductDto>(), NullLoggerFactory.Instance);
+    private static readonly MapperConfiguration UpdateMapping = new(cfg => cfg.CreateMap<MappedProductDto, SqlServerTests.Product>(), NullLoggerFactory.Instance);
+    private static readonly MapperConfiguration MappingWithGuard = new(
+        cfg => cfg.CreateMap<SqlServerTests.Product, MappedProductDto>()
+            .AfterMap<ConcurrencyGuardMappingAction<SqlServerTests.Product, MappedProductDto, SqlServerTests.TestContext>>(),
+        NullLoggerFactory.Instance);
 
     [HttpPost]
     [GenerateETag]
@@ -235,6 +253,16 @@ public sealed class SqlProductsController(SqlServerTests.TestContext db, IETagAs
         return product is null ? NotFound() : Ok(Mapping.CreateMapper().Map<MappedProductDto>(product));
     }
 
+    [HttpGet("{id:guid}/automapper-associated")]
+    [GenerateETag]
+    public async Task<IActionResult> GetAutoMapperAssociated(Guid id)
+    {
+        var product = await db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        var mapper = MappingWithGuard.CreateMapper(type => HttpContext.RequestServices.GetRequiredService(type));
+        return Ok(mapper.Map<MappedProductDto>(product));
+    }
+
     [HttpGet("{id:guid}/project-to")]
     [GenerateETag]
     public async Task<IActionResult> GetProjectTo(Guid id)
@@ -242,6 +270,18 @@ public sealed class SqlProductsController(SqlServerTests.TestContext db, IETagAs
         var dto = await db.Products.Where(product => product.Id == id)
             .ProjectTo<MappedProductDto>(Mapping).SingleOrDefaultAsync();
         return dto is null ? NotFound() : Ok(dto);
+    }
+
+    [HttpPut("{id:guid}/automapper")]
+    [RequireETag(typeof(SqlServerTests.Product))]
+    public async Task<IActionResult> PutAutoMapper(Guid id, [FromBody] MappedProductDto input)
+    {
+        var product = await db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        if (input.Id != id) return BadRequest();
+        UpdateMapping.CreateMapper().Map(input, product);
+        await db.SaveChangesAsync();
+        return NoContent();
     }
 
     [HttpPut("{id:guid}")]
@@ -269,7 +309,7 @@ public sealed class SqlProductsController(SqlServerTests.TestContext db, IETagAs
 
 public sealed record SqlProductDto(Guid Id, string Name);
 
-public sealed class MappedProductDto
+public sealed class MappedProductDto : IConcurrencyEntity
 {
     public Guid Id { get; set; }
     public string Name { get; set; } = string.Empty;

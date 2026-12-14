@@ -69,9 +69,34 @@ app.MapPut("/products/{id}", UpdateProduct)
 
 Minimal API filters must be attached to the relevant endpoints. Registration alone does not attach them.
 
+## OpenAPI
+
+The optional `ConcurrencyGuard.OpenApi` package documents only endpoints using `[GenerateETag]`, `[RequireETag]`, `.WithETag()`, or `.RequireETag()`. Call `builder.Services.AddConcurrencyGuardOpenApi()`. On .NET 10 it registers an ASP.NET Core OpenAPI operation transformer; on .NET 8 it registers a Swashbuckle operation filter, so also configure your Swagger document and middleware. Generated operations describe `If-Match`, `If-None-Match`, `ETag`, and conditional response codes where applicable.
+
 ## Token availability and limits
 
-Automatic response ETags require the exact returned entity instance to be tracked by the registered `DbContext`. `AsNoTracking()`, AutoMapper, `ProjectTo()`, manual DTO projections, and detached entities do not retain an EF shadow value. `[GenerateETag]` fails clearly for these responses rather than querying the database or inventing a token. Use a tracked query for the automatic path. For a DTO, project the token explicitly with `EF.Property<byte[]>(entity, "RowVersion")` and call the scoped `IETagAssociation.Associate(dto, token)` before returning `Ok(dto)`. This uses the exact DTO instance and adds no implicit query. An AutoMapper or `ProjectTo()` flow must likewise carry and associate the token explicitly.
+Automatic response ETags require the exact returned entity instance to be tracked by the registered `DbContext`. `AsNoTracking()`, AutoMapper, `ProjectTo()`, manual DTO projections, and detached entities do not retain an EF shadow value merely by implementing `IConcurrencyEntity`. `[GenerateETag]` fails clearly for these responses rather than querying the database or inventing a token. Use a tracked query for the automatic entity path. For a DTO projection, include the token with `EF.Property<byte[]>(entity, "RowVersion")` and call the scoped `IETagAssociation.Associate(dto, token)` before returning `Ok(dto)`. This uses the exact DTO instance and adds no implicit query.
+
+### AutoMapper DTOs
+
+Install the optional `ConcurrencyGuard.AutoMapper` package. A DTO may implement the same empty marker interface; it needs no `RowVersion` property. Register the mapping action and add it to the entity-to-DTO map:
+
+```csharp
+using ConcurrencyGuard.AutoMapper;
+
+builder.Services.AddConcurrencyGuard<ApplicationDbContext>();
+builder.Services.AddConcurrencyGuardAutoMapper();
+builder.Services.AddDbContext<ApplicationDbContext>((services, options) =>
+    options.UseSqlServer(connectionString).UseConcurrencyGuard(services));
+
+// In the AutoMapper profile:
+CreateMap<Product, ProductDto>()
+    .AfterMap<ConcurrencyGuardMappingAction<Product, ProductDto, ApplicationDbContext>>();
+```
+
+The map must run inside the HTTP request scope with AutoMapper's DI-backed service construction. When mapping a **tracked** `Product`, the action reads its current EF Core token and associates the resulting DTO with that request's ETag. `return Ok(mapper.Map<ProductDto>(product));` then works with `[GenerateETag]`. It works after `SaveChanges` with the refreshed token. Mapping an untracked or detached source fails clearly. `ProjectTo()` runs in SQL and does not execute `AfterMap`; project the token explicitly and associate the DTO. The DTO marker alone does not enable ETag generation.
+
+For an incoming DTO, map it onto the **tracked** entity loaded by the controller or repository. `[RequireETag(typeof(Product))]` and the SaveChanges interceptor validate `If-Match` against the entity's original token, then EF Core checks it again in SQL. The DTO requires neither a token property nor a special mapping action. The action is only for outgoing entity-to-DTO mappings.
 
 One protected `SaveChanges` and one mapped entity with a simple primary key are supported per HTTP mutation. Multiple modified marker entities fail before writing. Background operations without an HTTP precondition retain EF Core's normal optimistic concurrency behavior. `ExecuteUpdate`, `ExecuteDelete`, raw SQL, bulk writes, context pooling, and detached updates are outside the automatic interception path.
 
