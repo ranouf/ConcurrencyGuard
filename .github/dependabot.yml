@@ -1,22 +1,22 @@
 version: 2
+multi-ecosystem-groups:
+  dependency-batch:
+    schedule:
+      interval: weekly
+    assignees:
+      - ranouf
 updates:
   - package-ecosystem: nuget
     directories:
       - /src/*
       - /tests/*
       - /samples/*
-    schedule:
-      interval: daily
-    open-pull-requests-limit: 5
-    assignees:
-      - ranouf
+    patterns: ["*"]
+    multi-ecosystem-group: dependency-batch
     ignore:
       - dependency-name: Microsoft.EntityFrameworkCore*
         update-types: [version-update:semver-major]
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: daily
-    open-pull-requests-limit: 5
-    assignees:
-      - ranouf
+    patterns: ["*"]
+    multi-ecosystem-group: dependency-batch
