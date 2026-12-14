@@ -30,7 +30,7 @@ jobs:
             8.0.x
             10.0.x
       - name: Restore
-        run: dotnet restore ConcurrencyGuard.slnx --locked-mode
+        run: dotnet restore ConcurrencyGuard.slnx
       - name: Build
         run: dotnet build ConcurrencyGuard.slnx --configuration Release --no-restore -warnaserror
       - name: Check formatting

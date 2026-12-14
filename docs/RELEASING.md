@@ -2,7 +2,7 @@
 
 ConcurrencyGuard uses a validated-main release flow. A successful release publishes automatically from the `nuget-publish` GitHub environment. The environment name remains part of the NuGet.org Trusted Publishing policy.
 
-Dependabot checks NuGet project dependencies and GitHub Actions weekly. It opens pull requests against `main`. The required `build-test-pack` check runs formatting, .NET 8 and .NET 10 unit and SQL Server integration tests, and package creation. After that check succeeds, the automation merges only the exact validated head of a ready Dependabot pull request and dispatches the release workflow. A failing check leaves the pull request open. This library has no browser interface, so browser tests are not part of its validation.
+Dependabot checks NuGet project dependencies and GitHub Actions weekly. It opens pull requests against `main`. EF Core major versions are pinned to preserve the supported EF Core 8 and 10 package lines; minor and patch updates remain eligible. The required `build-test-pack` check runs formatting, .NET 8 and .NET 10 unit and SQL Server integration tests, and package creation. After that check succeeds, the automation merges only the exact validated head of a ready Dependabot pull request and dispatches the release workflow. A failing check or a pull request behind `main` leaves the pull request open for correction. This library has no browser interface, so browser tests are not part of its validation.
 
 When validation, automatic merging, or publication fails, `notify-failure.yml` creates an issue assigned to `ranouf` with the failed steps and run link. GitHub sends the corresponding email according to the account's issue notification settings.
 
