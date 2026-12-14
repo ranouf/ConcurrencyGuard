@@ -1,0 +1,89 @@
+name: Release packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing validated version tag, such as v0.1.0-preview.1
+        required: true
+        type: string
+      publish:
+        description: Publish to NuGet.org after validation
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-pack:
+    runs-on: ubuntu-latest
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: ConcurrencyGuard_Test_2026!
+        ports:
+          - 1433:1433
+    env:
+      CONCURRENCYGUARD_SQLSERVER: Server=127.0.0.1,1433;User Id=sa;Password=ConcurrencyGuard_Test_2026!;Encrypt=True;TrustServerCertificate=True
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+      - name: Check version tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
+          test "$(git rev-parse HEAD)" = "$(git rev-list -n 1 "$RELEASE_TAG")"
+          grep -q "<Version>${RELEASE_TAG#v}</Version>" Directory.Build.props
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - run: dotnet restore ConcurrencyGuard.slnx --locked-mode
+      - run: dotnet build ConcurrencyGuard.slnx -c Release --no-restore -warnaserror
+      - run: dotnet test tests/ConcurrencyGuard.Tests/ConcurrencyGuard.Tests.csproj -c Release --no-build --no-restore
+      - run: dotnet pack ConcurrencyGuard.slnx -c Release --no-build --no-restore -o artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: concurrencyguard-packages
+          path: |
+            artifacts/*.nupkg
+            artifacts/*.snupkg
+          if-no-files-found: error
+
+  publish-nuget:
+    if: inputs.publish
+    needs: validate-and-pack
+    runs-on: ubuntu-latest
+    environment: nuget-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: concurrencyguard-packages
+          path: artifacts
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: NuGet/login@v1
+        id: nuget-login
+        with:
+          user: ranouf
+      - name: Publish to NuGet.org
+        shell: bash
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: |
+          for package in artifacts/*.nupkg; do
+            dotnet nuget push "$package" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
+          done

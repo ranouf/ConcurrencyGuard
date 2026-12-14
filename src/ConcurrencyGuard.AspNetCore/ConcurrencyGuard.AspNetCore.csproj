@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>ASP.NET Core ETag and If-Match integration for EF Core.</Description>
+    <PackageTags>concurrency;aspnetcore;etag;entityframeworkcore</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../ConcurrencyGuard.Core/ConcurrencyGuard.Core.csproj" />
+    <ProjectReference Include="../ConcurrencyGuard.EntityFrameworkCore/ConcurrencyGuard.EntityFrameworkCore.csproj" />
+  </ItemGroup>
+</Project>
