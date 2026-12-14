@@ -1,8 +1,6 @@
 name: Publish NuGet
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
@@ -99,7 +97,7 @@ jobs:
             artifacts/release-notes.md
           if-no-files-found: error
       - name: Tag validated release
-        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag == '' && inputs.publish) }}
+        if: ${{ inputs.tag == '' && inputs.publish }}
         shell: bash
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
@@ -108,7 +106,7 @@ jobs:
           git push origin "refs/tags/$RELEASE_TAG"
 
   publish:
-    if: ${{ github.event_name == 'push' || inputs.publish }}
+    if: ${{ inputs.publish }}
     needs: validate-and-pack
     runs-on: ubuntu-latest
     environment: nuget-publish
