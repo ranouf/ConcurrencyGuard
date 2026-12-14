@@ -1,0 +1,47 @@
+name: Notify workflow failure
+
+on:
+  workflow_run:
+    workflows: [Validate, Auto merge validated updates, Publish NuGet]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+jobs:
+  notify:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Assign an issue with the failed steps
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed_steps=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure") | "- " + .name + ": " + ([.steps[]? | select(.conclusion == "failure") | .name] | join(", "))')
+          if [[ -z "$failed_steps" ]]; then
+            failed_steps='- The workflow failed before a job reported a failed step.'
+          fi
+          cat > failure.md <<EOF
+          The automated dependency update, validation, or publication failed on branch \`$HEAD_BRANCH\`.
+
+          Workflow: **$WORKFLOW_NAME**
+
+          Failed jobs and steps:
+          $failed_steps
+
+          [Open the workflow run and logs]($RUN_URL).
+
+          @ranouf, please correct the failure and rerun the PR validation or release workflow. A failed required check prevents automatic merging.
+          EOF
+          gh issue create --title "Automation failed: $WORKFLOW_NAME (#$RUN_ID)" \
+            --body-file failure.md --assignee ranouf

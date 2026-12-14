@@ -7,10 +7,10 @@ on:
     inputs:
       tag:
         description: Existing version tag to validate or retry (vX.Y.Z)
-        required: true
+        required: false
         type: string
       publish:
-        description: Publish after validation and environment approval
+        description: Publish after validation
         required: true
         default: false
         type: boolean
@@ -99,7 +99,7 @@ jobs:
             artifacts/release-notes.md
           if-no-files-found: error
       - name: Tag validated release
-        if: github.event_name == 'push'
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag == '' && inputs.publish) }}
         shell: bash
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
