@@ -1,23 +1,23 @@
-# ADR 0003: Response ETags and tracking limits
+# ADR 0003: Resource-selected response ETags
 
-Status: Accepted; tracked response ETags and explicit DTO token association implemented and tested.
+Status: Accepted; implemented and tested on .NET 8 and .NET 10.
 
 ## Context
 
-`[GenerateETag]` must work with native controller results such as `Ok(product)` and a tracked marker entity. A shadow token is stored in EF Core's change tracker, not on the CLR object. DTOs, projections, and no-tracking results may have no recoverable token.
+SQL Server shadow `RowVersion` exists in EF Core's change tracker, not on the CLR entity or response DTO. The HTTP result may be `Ok(entity)`, `Ok(dto)`, or `Ok()`. Deriving a token from a DTO's `Id` alone can silently select the wrong version.
 
 ## Decision
 
-For a successful native result containing one tracked marker entity, the HTTP result handler matches the exact object to an `EntityEntry` in the registered DbContext and reads its mapped token. After SaveChanges it reads the refreshed database-generated value. It emits an ETag only when the token is unambiguous and suitable for the selected representation. A matching `If-None-Match` can produce 304 on GET/HEAD.
+`[ConcurrencyETag(typeof(Product))]` explicitly declares the resource whose validator the endpoint represents. On GET/HEAD, the result filter finds exactly one tracked entity of that type. When the route contains `id`, its value must match the entity's simple primary key. It reads the current mapped EF concurrency token through `EntityEntry` and emits `ETag` on a successful response regardless of the result value. A matching `If-None-Match` returns 304. On POST, it may emit the refreshed database token after SaveChanges if exactly one resource of the declared type is tracked.
 
-An `AsNoTracking()` or `AsNoTrackingWithIdentityResolution()` result, AutoMapper DTO, `ProjectTo()` result, manual DTO projection, or detached entity does not receive an automatic ETag. Attaching such an entity does not recover its lost shadow token. Such a path may project or carry a verified token and explicitly associate it with the HTTP response without exposing it in JSON. Multiple matching contexts or entities require an explicit association. A promised `[GenerateETag]` with no resolvable token fails clearly; it never guesses or performs a hidden query. `NoContent` gets an ETag only when a saved resource is unambiguous and the HTTP method allows a validator.
+On PUT/PATCH/DELETE, the same attribute requires the incoming `If-Match`. The SaveChanges interceptor compares it with the tracked entity's original token; EF Core includes that token in the SQL update predicate. A transformed PUT does not automatically send a new ETag. RFC 9110 section 9.3.4 permits a validator on successful PUT only when the request representation was stored without transformation and the validator reflects it.
 
-RFC 9110 section 9.3.4 forbids validators on successful PUT responses when the request representation was transformed before storage. Automatic outgoing ETags after PUT are disabled by default, even when EF has a refreshed RowVersion. An explicit opt-in requires the host to establish that the request representation was stored unchanged and the validator reflects it. The client can issue a GET to obtain the new ETag.
+The equivalent Minimal API extension is `.WithConcurrencyETag<TContext, TEntity>()`. The application must ensure the selected rowversion changes whenever the returned representation changes. Related data, localization, and computed fields may need a different validator.
 
-SQL Server rowversion is a strong validator only when it represents all changes relevant to the selected HTTP representation. Projections, related data, localization, content negotiation, and computed fields may need another validator or opt-out.
+A no-tracking or detached entity has no trustworthy shadow token in the change tracker. For a SQL DTO projection, the application may project a verified token and associate the exact returned object through scoped `IETagAssociation`. The filter uses that explicit association when present. It never queries the database implicitly, guesses by DTO key, or silently omits a promised ETag. Missing or ambiguous tracked resources fail clearly.
 
-## Verification and limits
+## Verification
 
-Test tracked `Ok(product)`, refreshed eligible post-save ETags, transformed PUT without an outgoing validator, 304, 404, no-tracking, DTO and `ProjectTo` paths, detached objects, multiple contexts, and zero hidden SELECTs. Prototype native MVC result handling and Minimal API filter attachment using only public hosting hooks before promising that one DI registration installs both.
+Test native MVC and Minimal API results, including `Ok()`, `Ok(dto)`, 304, 404, stale updates, no-tracking, explicit DTO projection, multiple contexts, and refreshed SQL Server rowversion. Verify that token resolution adds no hidden SELECT.
 
-References: [EF Core shadow properties](https://learn.microsoft.com/en-us/ef/core/modeling/shadow-properties), [MVC filters](https://learn.microsoft.com/en-us/aspnet/core/mvc/controllers/filters), [Minimal API filters](https://learn.microsoft.com/en-us/aspnet/core/fundamentals/minimal-apis/min-api-filters).
+References: [EF Core shadow properties](https://learn.microsoft.com/en-us/ef/core/modeling/shadow-properties), [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110), [MVC filters](https://learn.microsoft.com/en-us/aspnet/core/mvc/controllers/filters).

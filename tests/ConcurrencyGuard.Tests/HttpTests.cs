@@ -1,4 +1,5 @@
 using System.Net;
+using System.Collections.Concurrent;
 using ConcurrencyGuard.AspNetCore;
 using ConcurrencyGuard.EntityFrameworkCore;
 using Microsoft.AspNetCore.Builder;
@@ -68,13 +69,63 @@ public sealed class HttpTests
     }
 
     [Fact]
+    public async Task Declared_resource_emits_etag_independent_of_response_value()
+    {
+        await using var fixture = await Fixture.Create();
+        var expected = (await fixture.Client.GetAsync($"/products/{fixture.Id}")).Headers.ETag?.ToString();
+        Assert.NotNull(expected);
+
+        var empty = await fixture.Client.GetAsync($"/products/{fixture.Id}/empty");
+        Assert.Equal(HttpStatusCode.OK, empty.StatusCode);
+        Assert.Equal(expected, empty.Headers.ETag?.ToString());
+
+        var dto = await fixture.Client.GetAsync($"/products/{fixture.Id}/dto-resource");
+        Assert.Equal(expected, dto.Headers.ETag?.ToString());
+        var minimal = await fixture.Client.GetAsync($"/minimal/products/{fixture.Id}/empty");
+        Assert.Equal(expected, minimal.Headers.ETag?.ToString());
+
+        var cached = new HttpRequestMessage(HttpMethod.Get, $"/products/{fixture.Id}/empty");
+        cached.Headers.TryAddWithoutValidation("If-None-Match", expected);
+        Assert.Equal(HttpStatusCode.NotModified, (await fixture.Client.SendAsync(cached)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.Client.GetAsync($"/products/{Guid.NewGuid()}/empty")).StatusCode);
+        var wrongResource = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Client.GetAsync($"/products/{fixture.Id}/wrong-resource"));
+        Assert.Contains("exactly one tracked resource", wrongResource.Message);
+    }
+
+    [Fact]
+    public async Task Combined_attribute_generates_on_get_and_requires_on_put()
+    {
+        await using var fixture = await Fixture.Create();
+        var get = await fixture.Client.GetAsync($"/products/{fixture.Id}/combined");
+        Assert.Equal(HttpStatusCode.OK, get.StatusCode);
+        var tag = get.Headers.ETag?.ToString();
+        Assert.NotNull(tag);
+
+        var missing = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}/combined") { Content = JsonContent("Missing") };
+        Assert.Equal((HttpStatusCode)428, (await fixture.Client.SendAsync(missing)).StatusCode);
+        var update = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}/combined") { Content = JsonContent("Updated") };
+        update.Headers.TryAddWithoutValidation("If-Match", tag);
+        var saved = await fixture.Client.SendAsync(update);
+        Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
+        Assert.False(saved.Headers.Contains("ETag"));
+        var stale = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}/combined") { Content = JsonContent("Stale") };
+        stale.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
+        Assert.NotEqual(tag, (await fixture.Client.GetAsync($"/products/{fixture.Id}/combined")).Headers.ETag?.ToString());
+
+        var created = await fixture.Client.PostAsync("/products/combined", JsonContent("Created"));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.NotNull(created.Headers.ETag);
+    }
+
+    [Fact]
     public async Task No_tracking_and_DTO_results_do_not_invent_etags()
     {
         await using var fixture = await Fixture.Create();
         var noTracking = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Client.GetAsync($"/products/{fixture.Id}/no-tracking"));
-        Assert.Contains("not uniquely tracked", noTracking.Message);
+        Assert.Contains("exactly one tracked resource", noTracking.Message);
         var dto = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Client.GetAsync($"/products/{fixture.Id}/dto"));
-        Assert.Contains("explicit token association", dto.Message);
+        Assert.Contains("exactly one tracked resource", dto.Message);
     }
 
     [Fact]
@@ -101,6 +152,88 @@ public sealed class HttpTests
         product.Name = "Background";
         product.Version = Guid.NewGuid().ToByteArray();
         Assert.Equal(1, await db.SaveChangesAsync());
+    }
+
+    [Fact]
+    public async Task Scoped_observer_sees_http_save_conflict_and_background_phases()
+    {
+        await using var fixture = await Fixture.Create(observe: true);
+        var recorder = fixture.Server.Services.GetRequiredService<ObservationRecorder>();
+        recorder.Clear();
+
+        var get = await fixture.Client.GetAsync($"/products/{fixture.Id}");
+        var tag = get.Headers.ETag!.ToString();
+        var getEvents = recorder.Drain();
+        Assert.Equal(["Request", "Response"], getEvents.Select(item => item.Phase));
+        Assert.Single(getEvents.Select(item => item.InstanceId).Distinct());
+        Assert.Equal(tag, getEvents[1].Tag);
+
+        var update = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}") { Content = JsonContent("Observed") };
+        update.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(update)).StatusCode);
+        var updateEvents = recorder.Drain();
+        Assert.Equal(["Request", "SavingAsync"], updateEvents.Select(item => item.Phase));
+        Assert.Single(updateEvents.Select(item => item.InstanceId).Distinct());
+
+        var stale = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}") { Content = JsonContent("Stale") };
+        stale.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
+        var staleEvents = recorder.Drain();
+        Assert.Equal(["Request", "Conflict"], staleEvents.Select(item => item.Phase));
+        Assert.Equal(ConcurrencyConflictKind.PreconditionFailed, staleEvents[1].Kind);
+
+        using var scope = fixture.Server.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestContext>();
+        var product = await db.Products.FindAsync(fixture.Id);
+        Assert.NotNull(product);
+        product.Name = "Sync background";
+        product.Version = Guid.NewGuid().ToByteArray();
+        Assert.Equal(1, db.SaveChanges());
+        var backgroundEvents = recorder.Drain();
+        Assert.Equal(["Saving"], backgroundEvents.Select(item => item.Phase));
+        Assert.False(backgroundEvents[0].HasHttpPrecondition);
+
+        var minimal = await fixture.Client.GetAsync($"/minimal/products/{fixture.Id}");
+        var minimalTag = minimal.Headers.ETag!.ToString();
+        var minimalReadEvents = recorder.Drain();
+        Assert.Equal(["Request", "Response"], minimalReadEvents.Select(item => item.Phase));
+        Assert.Single(minimalReadEvents.Select(item => item.InstanceId).Distinct());
+        var minimalUpdate = new HttpRequestMessage(HttpMethod.Put, $"/minimal/products/{fixture.Id}") { Content = JsonContent("Minimal observer") };
+        minimalUpdate.Headers.TryAddWithoutValidation("If-Match", minimalTag);
+        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(minimalUpdate)).StatusCode);
+        Assert.Equal(["Request", "SavingAsync"], recorder.Drain().Select(item => item.Phase));
+
+        var created = await fixture.Client.PostAsync("/products/combined", JsonContent("Observed create"));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var createEvents = recorder.Drain();
+        Assert.Equal(["Request", "SavingAsync", "Response"], createEvents.Select(item => item.Phase));
+        Assert.Single(createEvents.Select(item => item.InstanceId).Distinct());
+
+        var syncTag = (await fixture.Client.GetAsync($"/products/{fixture.Id}")).Headers.ETag!.ToString();
+        recorder.Clear();
+        var syncUpdate = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}/sync-observer") { Content = JsonContent("Sync observer") };
+        syncUpdate.Headers.TryAddWithoutValidation("If-Match", syncTag);
+        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(syncUpdate)).StatusCode);
+        var syncEvents = recorder.Drain();
+        Assert.Equal(["Request", "Saving"], syncEvents.Select(item => item.Phase));
+        Assert.Single(syncEvents.Select(item => item.InstanceId).Distinct());
+        Assert.True(syncEvents[1].HasHttpPrecondition);
+    }
+
+    [Fact]
+    public async Task Observer_configured_for_one_context_does_not_run_for_another()
+    {
+        await using var fixture = await Fixture.Create(twoContexts: true, observe: true);
+        var recorder = fixture.Server.Services.GetRequiredService<ObservationRecorder>();
+        recorder.Clear();
+        using var scope = fixture.Server.Services.CreateScope();
+        var secondary = scope.ServiceProvider.GetRequiredService<SecondaryContext>();
+        var product = await secondary.Products.FindAsync(fixture.Id);
+        Assert.NotNull(product);
+        product.Name = "Secondary context";
+        product.Version = Guid.NewGuid().ToByteArray();
+        Assert.Equal(1, await secondary.SaveChangesAsync());
+        Assert.Empty(recorder.Drain());
     }
 
     [Fact]
@@ -193,7 +326,7 @@ public sealed class HttpTests
         public Guid Id { get; }
         public Guid OtherId { get; }
 
-        public static async Task<Fixture> Create(bool twoContexts = false)
+        public static async Task<Fixture> Create(bool twoContexts = false, bool observe = false)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -202,7 +335,12 @@ public sealed class HttpTests
                 {
                     services.AddRouting();
                     services.AddControllers().AddApplicationPart(typeof(ProductsController).Assembly);
-                    services.AddConcurrencyGuard<TestContext>();
+                    if (observe)
+                    {
+                        services.AddSingleton<ObservationRecorder>();
+                        services.AddConcurrencyGuard<TestContext>(options => options.AddInterceptor<RecordingInterceptor>());
+                    }
+                    else services.AddConcurrencyGuard<TestContext>();
                     services.AddDbContext<TestContext>((sp, options) => options.UseSqlite(connection).UseConcurrencyGuard(sp));
                     if (twoContexts)
                     {
@@ -220,7 +358,12 @@ public sealed class HttpTests
                         {
                             var product = await db.Products.FindAsync(id);
                             return product is null ? Results.NotFound() : Results.Ok(product);
-                        }).WithETag<TestContext>();
+                        }).WithConcurrencyETag<TestContext, Product>();
+                        endpoints.MapGet("/minimal/products/{id:guid}/empty", async (Guid id, TestContext db) =>
+                        {
+                            var product = await db.Products.FindAsync(id);
+                            return product is null ? Results.NotFound() : Results.Ok();
+                        }).WithConcurrencyETag<TestContext, Product>();
                         endpoints.MapPut("/minimal/products/{id:guid}", async (Guid id, HttpRequest request, TestContext db) =>
                         {
                             var product = await db.Products.FindAsync(id);
@@ -229,7 +372,7 @@ public sealed class HttpTests
                             product.Version = Guid.NewGuid().ToByteArray();
                             await db.SaveChangesAsync();
                             return Results.NoContent();
-                        }).RequireETag<TestContext, Product>();
+                        }).WithConcurrencyETag<TestContext, Product>();
                     });
                 }));
             using var scope = server.Services.CreateScope();
@@ -250,14 +393,131 @@ public sealed class HttpTests
             await Connection.DisposeAsync();
         }
     }
+
+    public sealed class ObservationRecorder
+    {
+        private readonly ConcurrentQueue<Observation> _events = new();
+
+        public void Add(Observation item) => _events.Enqueue(item);
+
+        public void Clear() => _ = Drain();
+
+        public Observation[] Drain()
+        {
+            var items = new List<Observation>();
+            while (_events.TryDequeue(out var item)) items.Add(item);
+            return items.ToArray();
+        }
+    }
+
+    public sealed record Observation(string Phase, Guid InstanceId, string? Tag = null,
+        ConcurrencyConflictKind? Kind = null, bool HasHttpPrecondition = false);
+
+    public sealed class RecordingInterceptor(ObservationRecorder recorder) : ConcurrencyGuardInterceptor
+    {
+        private readonly Guid _instanceId = Guid.NewGuid();
+
+        public override ValueTask OnRequestAsync(ConcurrencyRequestContext context, CancellationToken cancellationToken)
+        {
+            recorder.Add(new Observation("Request", _instanceId));
+            return ValueTask.CompletedTask;
+        }
+
+        public override void OnSavingChanges(ConcurrencySaveContext context) =>
+            recorder.Add(new Observation("Saving", _instanceId, HasHttpPrecondition: context.HasHttpPrecondition));
+
+        public override ValueTask OnSavingChangesAsync(ConcurrencySaveContext context, CancellationToken cancellationToken)
+        {
+            recorder.Add(new Observation("SavingAsync", _instanceId, HasHttpPrecondition: context.HasHttpPrecondition));
+            return ValueTask.CompletedTask;
+        }
+
+        public override ValueTask OnResponseAsync(ConcurrencyResponseContext context, CancellationToken cancellationToken)
+        {
+            recorder.Add(new Observation("Response", _instanceId, context.ETag.ToString()));
+            return ValueTask.CompletedTask;
+        }
+
+        public override ValueTask OnConflictAsync(ConcurrencyConflictContext context, CancellationToken cancellationToken)
+        {
+            recorder.Add(new Observation("Conflict", _instanceId, Kind: context.Kind));
+            return ValueTask.CompletedTask;
+        }
+    }
 }
 
 [ApiController]
 [Route("products")]
 public sealed class ProductsController(HttpTests.TestContext db, IETagAssociation associations) : ControllerBase
 {
+    [HttpPut("{id:guid}/sync-observer")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    public async Task<IActionResult> PutSyncObserver(Guid id, [FromBody] string name)
+    {
+        var product = await db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        product.Name = name;
+        product.Version = Guid.NewGuid().ToByteArray();
+        db.SaveChanges();
+        return NoContent();
+    }
+
+    [HttpPost("combined")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    public async Task<IActionResult> CreateCombined([FromBody] string name)
+    {
+        var product = new HttpTests.Product { Id = Guid.NewGuid(), Name = name, Version = Guid.NewGuid().ToByteArray() };
+        db.Products.Add(product);
+        await db.SaveChangesAsync();
+        return StatusCode(201);
+    }
+
+    [HttpGet("{id:guid}/combined")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    public async Task<IActionResult> GetCombined(Guid id)
+    {
+        var product = await db.Products.FindAsync(id);
+        return product is null ? NotFound() : Ok();
+    }
+
+    [HttpPut("{id:guid}/combined")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    public async Task<IActionResult> PutCombined(Guid id, [FromBody] string name)
+    {
+        var product = await db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        product.Name = name;
+        product.Version = Guid.NewGuid().ToByteArray();
+        await db.SaveChangesAsync();
+        return NoContent();
+    }
+
+    [HttpGet("{id:guid}/empty")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    public async Task<IActionResult> GetEmpty(Guid id)
+    {
+        var product = await db.Products.FindAsync(id);
+        return product is null ? NotFound() : Ok();
+    }
+
+    [HttpGet("{id:guid}/dto-resource")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    public async Task<IActionResult> GetDtoResource(Guid id)
+    {
+        var product = await db.Products.FindAsync(id);
+        return product is null ? NotFound() : Ok(new HttpTests.ProductDto(product.Id, product.Name));
+    }
+
+    [HttpGet("{id:guid}/wrong-resource")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    public async Task<IActionResult> GetWrongResource(Guid id)
+    {
+        _ = await db.Products.SingleAsync(product => product.Id != id);
+        return Ok();
+    }
+
     [HttpGet("{id:guid}")]
-    [GenerateETag(ContextType = typeof(HttpTests.TestContext))]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
     public async Task<IActionResult> Get(Guid id)
     {
         var product = await db.Products.FindAsync(id);
@@ -265,7 +525,7 @@ public sealed class ProductsController(HttpTests.TestContext db, IETagAssociatio
     }
 
     [HttpGet("{id:guid}/ambiguous")]
-    [GenerateETag]
+    [ConcurrencyETag(typeof(HttpTests.Product))]
     public async Task<IActionResult> GetAmbiguous(Guid id)
     {
         var product = await db.Products.FindAsync(id);
@@ -273,7 +533,7 @@ public sealed class ProductsController(HttpTests.TestContext db, IETagAssociatio
     }
 
     [HttpGet("{id:guid}/no-tracking")]
-    [GenerateETag(ContextType = typeof(HttpTests.TestContext))]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
     public async Task<IActionResult> GetNoTracking(Guid id)
     {
         var product = await db.Products.AsNoTracking().SingleOrDefaultAsync(product => product.Id == id);
@@ -281,7 +541,7 @@ public sealed class ProductsController(HttpTests.TestContext db, IETagAssociatio
     }
 
     [HttpGet("{id:guid}/dto")]
-    [GenerateETag(ContextType = typeof(HttpTests.TestContext))]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
     public async Task<IActionResult> GetDto(Guid id)
     {
         var dto = await db.Products.Where(product => product.Id == id)
@@ -290,7 +550,7 @@ public sealed class ProductsController(HttpTests.TestContext db, IETagAssociatio
     }
 
     [HttpGet("{id:guid}/dto-associated")]
-    [GenerateETag(ContextType = typeof(HttpTests.TestContext))]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
     public async Task<IActionResult> GetDtoAssociated(Guid id)
     {
         var projection = await db.Products.AsNoTracking().Where(product => product.Id == id)
@@ -302,7 +562,7 @@ public sealed class ProductsController(HttpTests.TestContext db, IETagAssociatio
     }
 
     [HttpPut("{id:guid}")]
-    [RequireETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
     public async Task<IActionResult> Put(Guid id, [FromBody] string name)
     {
         var product = await db.Products.FindAsync(id);
@@ -314,7 +574,7 @@ public sealed class ProductsController(HttpTests.TestContext db, IETagAssociatio
     }
 
     [HttpPut("{id:guid}/bulk")]
-    [RequireETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
     public async Task<IActionResult> PutTwo(Guid id, [FromBody] string name)
     {
         var product = await db.Products.FindAsync(id);
@@ -329,7 +589,7 @@ public sealed class ProductsController(HttpTests.TestContext db, IETagAssociatio
     }
 
     [HttpPut("{id:guid}/no-detect")]
-    [RequireETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
     public async Task<IActionResult> PutWithoutAutomaticDetection(Guid id, [FromBody] string name)
     {
         var product = await db.Products.FindAsync(id);

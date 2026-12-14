@@ -2,31 +2,49 @@ using System.Reflection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace ConcurrencyGuard.AspNetCore;
 
 /// <summary>Integrates native MVC results and SaveChanges with HTTP conditional requests.</summary>
-internal sealed class ConcurrencyMvcFilter<TContext>(IServiceProvider services, ConcurrencyRequestState state, ConcurrencyContextRegistry registry) : IAsyncActionFilter, IAsyncResultFilter
+internal sealed class ConcurrencyMvcFilter<TContext>(
+    IServiceProvider services,
+    ConcurrencyRequestState state,
+    ConcurrencyContextRegistry registry,
+    IConcurrencyGuardInterceptorDispatcher observers) : IAsyncActionFilter, IAsyncResultFilter
     where TContext : DbContext
 {
     /// <inheritdoc />
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        var requirement = AttributeFor<RequireETagAttribute>(context);
-        if (requirement is null || !AppliesToThisContext(requirement.ContextType)) { await next(); return; }
+        var attribute = AttributeFor<ConcurrencyETagAttribute>(context);
+        if (attribute is null)
+        {
+            await next();
+            return;
+        }
+        if (!AppliesToThisContext(attribute.ContextType)) { await next(); return; }
+        await ConcurrencyGuardObserverNotifications.RequestAsync(observers, context.HttpContext,
+            typeof(TContext), attribute.EntityType, attribute.RouteKey);
+        if (!ConcurrencyHttp.IsMutationMethod(context.HttpContext)) { await next(); return; }
         try
         {
-            var precondition = ConcurrencyHttp.Start<TContext>(context.HttpContext, state, requirement.EntityType, requirement.RouteKey);
+            var precondition = ConcurrencyHttp.Start<TContext>(context.HttpContext, state, attribute.EntityType, attribute.RouteKey);
             var executed = await next();
             if (executed.Exception is DbUpdateConcurrencyException conflict && ConcurrencyHttp.IsTargetConflict(conflict, precondition))
             {
+                await ConcurrencyGuardObserverNotifications.ConflictAsync(observers, context.HttpContext,
+                    typeof(TContext), attribute.EntityType, attribute.RouteKey, ConcurrencyConflictKind.DatabaseConflict);
                 executed.ExceptionHandled = true;
                 executed.Result = ConcurrencyHttp.Problem(new ConcurrencyPreconditionException(412, "The resource changed before the update completed."));
             }
             else if (executed.Exception is ConcurrencyPreconditionException failure)
             {
+                if (failure.StatusCode == 412)
+                    await ConcurrencyGuardObserverNotifications.ConflictAsync(observers, context.HttpContext,
+                        typeof(TContext), attribute.EntityType, attribute.RouteKey, ConcurrencyConflictKind.PreconditionFailed);
                 executed.ExceptionHandled = true;
                 executed.Result = ConcurrencyHttp.Problem(failure);
             }
@@ -48,18 +66,25 @@ internal sealed class ConcurrencyMvcFilter<TContext>(IServiceProvider services, 
     /// <inheritdoc />
     public async Task OnResultExecutionAsync(ResultExecutingContext context, ResultExecutionDelegate next)
     {
-        var generation = AttributeFor<GenerateETagAttribute>(context);
-        if (generation is null || !AppliesToThisContext(generation.ContextType) || !ConcurrencyHttp.CanEmitTag(context.HttpContext) ||
-            context.Result is not ObjectResult { Value: not null } result || result.StatusCode is < 200 or >= 300)
+        var attribute = AttributeFor<ConcurrencyETagAttribute>(context);
+        if (attribute is null || !ConcurrencyHttp.CanEmitTag(context.HttpContext) ||
+            !AppliesToThisContext(attribute.ContextType) ||
+            context.Result is not IStatusCodeActionResult result || result.StatusCode is < 200 or >= 300)
         {
             await next();
             return;
         }
         try
         {
-            var tag = ConcurrencyHttp.ResponseTag(services.GetRequiredService<TContext>(), result.Value,
-                services.GetRequiredService<IETagAssociation>());
-            if (ConcurrencyHttp.IsReadMethod(context.HttpContext) && ConcurrencyHttp.NotModified(context.HttpContext, tag))
+            var db = services.GetRequiredService<TContext>();
+            var associations = services.GetRequiredService<IETagAssociation>();
+            var tag = context.Result is ObjectResult { Value: not null } body && associations.TryGet(body.Value, out var associated)
+                ? associated
+                : ConcurrencyHttp.ResourceTag(db, context.HttpContext, attribute.EntityType, attribute.RouteKey);
+            var notModified = ConcurrencyHttp.IsReadMethod(context.HttpContext) && ConcurrencyHttp.NotModified(context.HttpContext, tag);
+            await ConcurrencyGuardObserverNotifications.ResponseAsync(observers, context.HttpContext,
+                typeof(TContext), attribute.EntityType, attribute.RouteKey, notModified ? 304 : result.StatusCode ?? 200, tag);
+            if (notModified)
             {
                 context.Result = new StatusCodeResult(304);
             }

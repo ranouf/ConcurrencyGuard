@@ -56,7 +56,7 @@
       "concurrencyguard.entityframeworkcore": {
         "type": "Project",
         "dependencies": {
-          "ConcurrencyGuard.Core": "[0.1.0-preview.1, )",
+          "ConcurrencyGuard.Core": "[1.0.0, )",
           "Microsoft.EntityFrameworkCore": "[10.0.16, )"
         }
       }
@@ -116,7 +116,7 @@
       "concurrencyguard.entityframeworkcore": {
         "type": "Project",
         "dependencies": {
-          "ConcurrencyGuard.Core": "[0.1.0-preview.1, )",
+          "ConcurrencyGuard.Core": "[1.0.0, )",
           "Microsoft.EntityFrameworkCore": "[8.0.34, )"
         }
       }
