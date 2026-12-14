@@ -1,13 +1,21 @@
 # Releasing ConcurrencyGuard
 
-The source and CI structure follows HealthPulse's nonbusiness layout. ConcurrencyGuard intentionally uses an explicit SemVer prerelease version and manual publication.
+ConcurrencyGuard uses the same validated-main release flow as HealthPulse. Publication requires a separate approval in the `nuget-publish` GitHub environment. Merging a pull request alone does not publish a package.
 
-1. Update `<Version>` in `Directory.Build.props` and `CHANGELOG.md` in a pull request.
-2. Wait for the protected `main` CI check to pass after merge.
-3. Create a tag `v<Version>` on that validated commit.
-4. Run **Release packages** with the existing tag and `publish=false`. Inspect the three `.nupkg` and `.snupkg` artifacts.
-5. Configure a NuGet.org trusted publisher for repository `ranouf/ConcurrencyGuard` and workflow `release.yml`, scoped to the `nuget-publish` GitHub environment. Run the same workflow with `publish=true` when publication is approved.
+## Prepare a version
 
-The release job rebuilds, tests with SQL Server, and packs from the tagged commit before requesting a short-lived NuGet credential. It does not publish on pushes to `main`. A failed publication can be retried with the same tag; `--skip-duplicate` avoids republishing a completed package.
+1. Set the major and initial minor in `<Version>` in `Directory.Build.props` when starting a new release series. The release workflow computes `major.minor.patch` using HealthPulse's rule: major from the project, minor one higher than the latest tag for that major (or the initial minor if no tag exists), and patch from the commit count. The `1.0.0` project value starts the `1.0.x` series; it is not the first published package version. All four packages receive the same computed version. Add initial release notes under `## Unreleased` in `CHANGELOG.md`.
+2. Review the package icon, README, supported target frameworks, dependencies, and changelog in the pull request.
+3. Wait for the required `build-test-pack` check to pass. Merge the pull request into protected `main` only when the release is intended to proceed to validation.
 
-Do not retag a different commit with the same version. If package contents need a correction, release a new version.
+## Validate and publish
+
+A push to `main` runs **Publish NuGet**. It computes the version and release notes, restores with the computed version, builds, tests with SQL Server, packs all four `.nupkg` and `.snupkg` files, uploads them as artifacts, and tags the validated commit. The publish job then waits for approval in `nuget-publish`.
+
+Inspect the uploaded archives and release notes before approving. After approval, the workflow uses NuGet.org trusted publishing to obtain a short-lived credential, publishes the packages and symbols to NuGet.org, publishes the packages to GitHub Packages, and creates a GitHub Release containing the archives and notes. Configure the NuGet.org trusted publisher for owner `ranouf`, repository `ConcurrencyGuard`, workflow file `release.yml`, and environment `nuget-publish` before the first approval.
+
+GitHub Packages initially creates packages with private visibility. After publication, check that all four packages are linked to this repository and set their visibility to public if they should be discoverable there. This is separate from their NuGet.org visibility.
+
+To validate an existing tag without publishing, run **Publish NuGet** manually with that tag and `publish=false`. To retry a failed publication, run it with the same tag and `publish=true`; the environment approval still applies. The workflow rejects a tag whose commit is not on `main`.
+
+Do not move a release tag to another commit or reuse a version for changed package contents. Make a new version instead.

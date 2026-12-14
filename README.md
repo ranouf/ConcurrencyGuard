@@ -1,27 +1,91 @@
 # ConcurrencyGuard
 
-ConcurrencyGuard adds EF Core optimistic concurrency and HTTP ETags to ASP.NET Core applications. It targets .NET 8 and .NET 10. The SQL Server convention gives mapped entities implementing `IConcurrencyEntity` a shadow `RowVersion` when they have no existing concurrency token.
+ConcurrencyGuard adds EF Core optimistic concurrency and HTTP ETags to ASP.NET Core applications on .NET 8 and .NET 10. For SQL Server, mapped entities implementing the empty `IConcurrencyEntity` marker receive a shadow `RowVersion` unless an explicit concurrency token already exists. No base class or CLR `RowVersion` property is required.
 
-The current source is a preview implementation. Package publication is intentionally manual.
+## Install
+
+Most applications need `ConcurrencyGuard.AspNetCore` and the EF Core SQL Server provider:
+
+```bash
+dotnet add package ConcurrencyGuard.AspNetCore
+dotnet add package Microsoft.EntityFrameworkCore.SqlServer --version 10.0.16
+```
+
+The commands above are for a .NET 10 application. Use SQL Server provider version `8.0.34` for .NET 8. The ASP.NET Core package brings in `ConcurrencyGuard.EntityFrameworkCore` and `ConcurrencyGuard.Core`. Install `ConcurrencyGuard.OpenApi` at the same version only if your application generates OpenAPI documents. All four packages target .NET 8 and .NET 10.
 
 ## Registration
-
-Install `ConcurrencyGuard.AspNetCore`, then use the same registration on both targets:
 
 ```csharp
 using ConcurrencyGuard.AspNetCore;
 using ConcurrencyGuard.EntityFrameworkCore;
 
 builder.Services.AddConcurrencyGuard<ApplicationDbContext>();
-
 builder.Services.AddDbContext<ApplicationDbContext>((services, options) =>
-    options.UseSqlServer(connectionString)
-           .UseConcurrencyGuard(services));
+    options.UseSqlServer(connectionString).UseConcurrencyGuard(services));
 ```
 
-The options call is idempotent. Ordinary `AddDbContext` scoped lifetimes are supported. Independent design-time factories must configure `UseConcurrencyGuard` and provide the required services. Context pooling and factory-created contexts are not yet supported.
+The same setup works on .NET 8 and .NET 10. Independent design-time factories must call `UseConcurrencyGuard()` in their EF options. Context pooling and factory-created contexts are not yet supported.
 
-## Entity and controller
+### Optional observation interceptor
+
+Register a scoped observer in `Program.cs` when you want audit records, metrics, or breakpoints:
+
+```csharp
+builder.Services.AddConcurrencyGuard<ApplicationDbContext>(options =>
+    options.AddInterceptor<MyGuardInterceptor>());
+```
+
+Add this class to the application:
+
+```csharp
+using ConcurrencyGuard;
+
+public sealed class MyGuardInterceptor(ILogger<MyGuardInterceptor> logger)
+    : ConcurrencyGuardInterceptor
+{
+    public override ValueTask OnRequestAsync(
+        ConcurrencyRequestContext context, CancellationToken cancellationToken)
+    {
+        logger.LogInformation("Request {Method} {Entity} {Key}",
+            context.HttpMethod, context.EntityType.Name, context.ResourceKey);
+        return ValueTask.CompletedTask;
+    }
+
+    public override void OnSavingChanges(ConcurrencySaveContext context) =>
+        LogSave(context);
+
+    public override ValueTask OnSavingChangesAsync(
+        ConcurrencySaveContext context, CancellationToken cancellationToken)
+    {
+        LogSave(context);
+        return ValueTask.CompletedTask;
+    }
+
+    public override ValueTask OnResponseAsync(
+        ConcurrencyResponseContext context, CancellationToken cancellationToken)
+    {
+        logger.LogInformation("Response {Status} {Entity} {Key}",
+            context.StatusCode, context.EntityType.Name, context.ResourceKey);
+        return ValueTask.CompletedTask;
+    }
+
+    public override ValueTask OnConflictAsync(
+        ConcurrencyConflictContext context, CancellationToken cancellationToken)
+    {
+        logger.LogWarning("Conflict {Kind} {Entity} {Key}",
+            context.Kind, context.EntityType.Name, context.ResourceKey);
+        return ValueTask.CompletedTask;
+    }
+
+    private void LogSave(ConcurrencySaveContext context) =>
+        logger.LogInformation("Saving {Operation} {Entity} {Key}",
+            context.Operation, context.EntityType.Name, context.ResourceKey);
+}
+```
+
+The no-op `ConcurrencyGuardInterceptor` base class lets you override only the callbacks you need. Alternatively, implement `IConcurrencyGuardInterceptor` directly. One scoped instance receives the applicable callbacks. `OnSavingChanges` runs for synchronous saves; `OnSavingChangesAsync` runs for asynchronous saves, including background operations. HTTP callbacks only run for guarded endpoints. Callback contexts are read-only snapshots. They cannot change the selected token, suppress an EF write, or turn off `If-Match` validation. An observer exception propagates and can abort the operation; keep response observers free of fallible external writes because the database may already be committed.
+
+## One attribute for reads and writes
 
 ```csharp
 public class Product : IConcurrencyEntity
@@ -30,17 +94,19 @@ public class Product : IConcurrencyEntity
     public string Name { get; set; } = string.Empty;
 }
 
+public record ProductDto(Guid Id, string Name);
+
 [HttpGet("{id}")]
-[GenerateETag]
+[ConcurrencyETag(typeof(Product))]
 public async Task<IActionResult> Get(Guid id)
 {
     var product = await db.Products.FindAsync(id);
-    return product is null ? NotFound() : Ok(product);
+    return product is null ? NotFound() : Ok(new ProductDto(product.Id, product.Name));
 }
 
 [HttpPut("{id}")]
-[RequireETag(typeof(Product))]
-public async Task<IActionResult> Put(Guid id, UpdateProduct input)
+[ConcurrencyETag(typeof(Product))]
+public async Task<IActionResult> Put(Guid id, ProductDto input)
 {
     var product = await db.Products.FindAsync(id);
     if (product is null) return NotFound();
@@ -50,9 +116,9 @@ public async Task<IActionResult> Put(Guid id, UpdateProduct input)
 }
 ```
 
-`RequireETag` identifies the resource using the entity type and a route key named `id` by default. The interceptor compares `If-Match` to the original mapped EF Core token. EF Core still includes that token in the SQL update predicate, closing the race after the in-memory check. Missing `If-Match` returns 428, a stale value returns 412, and a malformed field returns 400. A successful PUT does not automatically emit an ETag.
+On GET/HEAD, the attribute reads `Product`'s current token from the EF Core change tracker and adds `ETag` to the response. It works with `Ok(product)`, `Ok(dto)`, or `Ok()`; the DTO does not need a token property. A matching `If-None-Match` returns 304. Send the returned `ETag` unchanged as `If-Match` on PUT/PATCH/DELETE: missing returns 428, stale returns 412, and malformed returns 400. EF Core also checks the original token atomically in its SQL update. After a successful update, GET again for the refreshed token. PUT/PATCH/DELETE do not emit a new ETag automatically. A successful POST can emit one for a single tracked resource.
 
-Existing CLR `RowVersion` or explicitly configured concurrency tokens are preserved. A migration is needed for newly marked SQL Server entities. Multiple explicit tokens require an application-specific representation strategy.
+The route parameter `id`, when present, must match the tracked entity's simple primary key. Otherwise, exactly one entity of the declared type must be tracked. Missing or ambiguous resources fail clearly; ConcurrencyGuard makes no hidden database query. Set `ContextType` on the attribute when more than one guarded DbContext is registered.
 
 ## Minimal APIs
 
@@ -60,22 +126,44 @@ Existing CLR `RowVersion` or explicitly configured concurrency tokens are preser
 app.MapGet("/products/{id}", async (Guid id, ApplicationDbContext db) =>
 {
     var product = await db.Products.FindAsync(id);
-    return product is null ? Results.NotFound() : Results.Ok(product);
-}).WithETag<ApplicationDbContext>();
+    return product is null ? Results.NotFound() : Results.Ok();
+}).WithConcurrencyETag<ApplicationDbContext, Product>();
 
 app.MapPut("/products/{id}", UpdateProduct)
-   .RequireETag<ApplicationDbContext, Product>();
+   .WithConcurrencyETag<ApplicationDbContext, Product>();
 ```
 
-Minimal API filters must be attached to the relevant endpoints. Registration alone does not attach them.
+The extension has the same method-dependent behavior as the controller attribute. Attach it to each relevant endpoint.
 
-## Token availability and limits
+## DTOs and no-tracking queries
 
-Automatic response ETags require the exact returned entity instance to be tracked by the registered `DbContext`. `AsNoTracking()`, AutoMapper, `ProjectTo()`, manual DTO projections, and detached entities do not retain an EF shadow value. `[GenerateETag]` fails clearly for these responses rather than querying the database or inventing a token. Use a tracked query for the automatic path. For a DTO, project the token explicitly with `EF.Property<byte[]>(entity, "RowVersion")` and call the scoped `IETagAssociation.Associate(dto, token)` before returning `Ok(dto)`. This uses the exact DTO instance and adds no implicit query. An AutoMapper or `ProjectTo()` flow must likewise carry and associate the token explicitly.
+A response DTO can be produced by any mapping code. When its source entity remains tracked, the endpoint attribute selects that entity and reads its token, regardless of the returned value. The application must ensure the selected rowversion changes whenever the response representation changes.
 
-One protected `SaveChanges` and one mapped entity with a simple primary key are supported per HTTP mutation. Multiple modified marker entities fail before writing. Background operations without an HTTP precondition retain EF Core's normal optimistic concurrency behavior. `ExecuteUpdate`, `ExecuteDelete`, raw SQL, bulk writes, context pooling, and detached updates are outside the automatic interception path.
+`AsNoTracking()`, detached entities, and SQL projections do not leave a trustworthy shadow value in the change tracker. In those cases, project the token and associate the exact response object:
 
-The `RowVersion` is an HTTP validator only when it changes whenever the selected representation changes. Related data, localization, and projections may need a different validator.
+```csharp
+var row = await db.Products.AsNoTracking()
+    .Where(product => product.Id == id)
+    .Select(product => new
+    {
+        Dto = new ProductDto(product.Id, product.Name),
+        Token = EF.Property<byte[]>(product, "RowVersion")
+    })
+    .SingleOrDefaultAsync();
+
+if (row is null) return NotFound();
+
+etagAssociation.Associate(row.Dto, row.Token);
+return Ok(row.Dto);
+```
+
+Inject the scoped `IETagAssociation` as `etagAssociation`. The association applies to that same object instance in the result; it does not apply to `Ok()` because there is no response object. This adds no hidden query and does not expose `RowVersion` in JSON. Verify that the token belongs to the requested resource and changes whenever the response representation changes. A response without a tracked resource or an associated token fails rather than inventing an ETag.
+
+One protected `SaveChanges` and one modified protected entity are supported per HTTP mutation. Background saves retain EF Core's usual optimistic concurrency behavior. `ExecuteUpdate`, `ExecuteDelete`, raw SQL, bulk writes, context pooling, and detached updates are outside the automatic interception path.
+
+## OpenAPI
+
+The optional `ConcurrencyGuard.OpenApi` package documents only endpoints using `[ConcurrencyETag]` or `.WithConcurrencyETag()`. Call `builder.Services.AddConcurrencyGuardOpenApi()`. It uses native ASP.NET Core OpenAPI on .NET 10 and a Swashbuckle operation filter on .NET 8. The generated operations describe the applicable `If-Match`, `If-None-Match`, `ETag`, and conditional response codes.
 
 ## Development
 
@@ -86,8 +174,4 @@ dotnet test tests/ConcurrencyGuard.Tests/ConcurrencyGuard.Tests.csproj --configu
 dotnet pack ConcurrencyGuard.Pack.slnx --configuration Release --no-restore
 ```
 
-Set `CONCURRENCYGUARD_SQLSERVER` to a SQL Server connection string without `Database` to run the real SQL Server test. It creates and deletes its own uniquely named database. Without that variable, the database test does not run.
-
-See the [architecture proposal](docs/ARCHITECTURE_PROPOSAL.md) and [ADRs](docs/adr) for the full contract and remaining validation work.
-
-Release steps are in [docs/RELEASING.md](docs/RELEASING.md).
+Set `CONCURRENCYGUARD_SQLSERVER` to a SQL Server connection string without `Database` to run the real SQL Server integration tests. They create and delete a uniquely named database. See the [sample application](https://github.com/ranouf/ConcurrencyGuard/tree/main/samples/ConcurrencyGuard.Sample) for a runnable setup and the [release procedure](https://github.com/ranouf/ConcurrencyGuard/blob/main/docs/RELEASING.md) for package maintainers. Report issues through the [GitHub issue tracker](https://github.com/ranouf/ConcurrencyGuard/issues).
