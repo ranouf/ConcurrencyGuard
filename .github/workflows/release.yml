@@ -117,7 +117,7 @@ jobs:
       id-token: write
       packages: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: concurrencyguard-packages
           path: artifacts
