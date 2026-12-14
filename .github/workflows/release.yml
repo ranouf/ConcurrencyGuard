@@ -86,6 +86,10 @@ jobs:
       - run: dotnet build ConcurrencyGuard.slnx -c Release --no-restore -warnaserror -p:Version=${{ steps.release.outputs.version }}
       - run: dotnet test tests/ConcurrencyGuard.Tests/ConcurrencyGuard.Tests.csproj -c Release --no-build --no-restore -p:Version=${{ steps.release.outputs.version }}
       - run: dotnet pack ConcurrencyGuard.Pack.slnx -c Release --no-build --no-restore -o artifacts -p:Version=${{ steps.release.outputs.version }}
+      - name: Verify package metadata
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: python scripts/verify_release_packages.py "$RELEASE_VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: concurrencyguard-packages
