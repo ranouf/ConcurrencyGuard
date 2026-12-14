@@ -1,4 +1,5 @@
 using System.Net;
+using System.Collections.Concurrent;
 using ConcurrencyGuard.AspNetCore;
 using ConcurrencyGuard.EntityFrameworkCore;
 using Microsoft.AspNetCore.Builder;
@@ -154,6 +155,88 @@ public sealed class HttpTests
     }
 
     [Fact]
+    public async Task Scoped_observer_sees_http_save_conflict_and_background_phases()
+    {
+        await using var fixture = await Fixture.Create(observe: true);
+        var recorder = fixture.Server.Services.GetRequiredService<ObservationRecorder>();
+        recorder.Clear();
+
+        var get = await fixture.Client.GetAsync($"/products/{fixture.Id}");
+        var tag = get.Headers.ETag!.ToString();
+        var getEvents = recorder.Drain();
+        Assert.Equal(["Request", "Response"], getEvents.Select(item => item.Phase));
+        Assert.Single(getEvents.Select(item => item.InstanceId).Distinct());
+        Assert.Equal(tag, getEvents[1].Tag);
+
+        var update = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}") { Content = JsonContent("Observed") };
+        update.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(update)).StatusCode);
+        var updateEvents = recorder.Drain();
+        Assert.Equal(["Request", "SavingAsync"], updateEvents.Select(item => item.Phase));
+        Assert.Single(updateEvents.Select(item => item.InstanceId).Distinct());
+
+        var stale = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}") { Content = JsonContent("Stale") };
+        stale.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
+        var staleEvents = recorder.Drain();
+        Assert.Equal(["Request", "Conflict"], staleEvents.Select(item => item.Phase));
+        Assert.Equal(ConcurrencyConflictKind.PreconditionFailed, staleEvents[1].Kind);
+
+        using var scope = fixture.Server.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestContext>();
+        var product = await db.Products.FindAsync(fixture.Id);
+        Assert.NotNull(product);
+        product.Name = "Sync background";
+        product.Version = Guid.NewGuid().ToByteArray();
+        Assert.Equal(1, db.SaveChanges());
+        var backgroundEvents = recorder.Drain();
+        Assert.Equal(["Saving"], backgroundEvents.Select(item => item.Phase));
+        Assert.False(backgroundEvents[0].HasHttpPrecondition);
+
+        var minimal = await fixture.Client.GetAsync($"/minimal/products/{fixture.Id}");
+        var minimalTag = minimal.Headers.ETag!.ToString();
+        var minimalReadEvents = recorder.Drain();
+        Assert.Equal(["Request", "Response"], minimalReadEvents.Select(item => item.Phase));
+        Assert.Single(minimalReadEvents.Select(item => item.InstanceId).Distinct());
+        var minimalUpdate = new HttpRequestMessage(HttpMethod.Put, $"/minimal/products/{fixture.Id}") { Content = JsonContent("Minimal observer") };
+        minimalUpdate.Headers.TryAddWithoutValidation("If-Match", minimalTag);
+        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(minimalUpdate)).StatusCode);
+        Assert.Equal(["Request", "SavingAsync"], recorder.Drain().Select(item => item.Phase));
+
+        var created = await fixture.Client.PostAsync("/products/combined", JsonContent("Observed create"));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var createEvents = recorder.Drain();
+        Assert.Equal(["Request", "SavingAsync", "Response"], createEvents.Select(item => item.Phase));
+        Assert.Single(createEvents.Select(item => item.InstanceId).Distinct());
+
+        var syncTag = (await fixture.Client.GetAsync($"/products/{fixture.Id}")).Headers.ETag!.ToString();
+        recorder.Clear();
+        var syncUpdate = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}/sync-observer") { Content = JsonContent("Sync observer") };
+        syncUpdate.Headers.TryAddWithoutValidation("If-Match", syncTag);
+        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(syncUpdate)).StatusCode);
+        var syncEvents = recorder.Drain();
+        Assert.Equal(["Request", "Saving"], syncEvents.Select(item => item.Phase));
+        Assert.Single(syncEvents.Select(item => item.InstanceId).Distinct());
+        Assert.True(syncEvents[1].HasHttpPrecondition);
+    }
+
+    [Fact]
+    public async Task Observer_configured_for_one_context_does_not_run_for_another()
+    {
+        await using var fixture = await Fixture.Create(twoContexts: true, observe: true);
+        var recorder = fixture.Server.Services.GetRequiredService<ObservationRecorder>();
+        recorder.Clear();
+        using var scope = fixture.Server.Services.CreateScope();
+        var secondary = scope.ServiceProvider.GetRequiredService<SecondaryContext>();
+        var product = await secondary.Products.FindAsync(fixture.Id);
+        Assert.NotNull(product);
+        product.Name = "Secondary context";
+        product.Version = Guid.NewGuid().ToByteArray();
+        Assert.Equal(1, await secondary.SaveChangesAsync());
+        Assert.Empty(recorder.Drain());
+    }
+
+    [Fact]
     public async Task Multiple_modified_entities_fail_before_any_write()
     {
         await using var fixture = await Fixture.Create();
@@ -243,7 +326,7 @@ public sealed class HttpTests
         public Guid Id { get; }
         public Guid OtherId { get; }
 
-        public static async Task<Fixture> Create(bool twoContexts = false)
+        public static async Task<Fixture> Create(bool twoContexts = false, bool observe = false)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -252,7 +335,12 @@ public sealed class HttpTests
                 {
                     services.AddRouting();
                     services.AddControllers().AddApplicationPart(typeof(ProductsController).Assembly);
-                    services.AddConcurrencyGuard<TestContext>();
+                    if (observe)
+                    {
+                        services.AddSingleton<ObservationRecorder>();
+                        services.AddConcurrencyGuard<TestContext>(options => options.AddInterceptor<RecordingInterceptor>());
+                    }
+                    else services.AddConcurrencyGuard<TestContext>();
                     services.AddDbContext<TestContext>((sp, options) => options.UseSqlite(connection).UseConcurrencyGuard(sp));
                     if (twoContexts)
                     {
@@ -305,12 +393,75 @@ public sealed class HttpTests
             await Connection.DisposeAsync();
         }
     }
+
+    public sealed class ObservationRecorder
+    {
+        private readonly ConcurrentQueue<Observation> _events = new();
+
+        public void Add(Observation item) => _events.Enqueue(item);
+
+        public void Clear() => _ = Drain();
+
+        public Observation[] Drain()
+        {
+            var items = new List<Observation>();
+            while (_events.TryDequeue(out var item)) items.Add(item);
+            return items.ToArray();
+        }
+    }
+
+    public sealed record Observation(string Phase, Guid InstanceId, string? Tag = null,
+        ConcurrencyConflictKind? Kind = null, bool HasHttpPrecondition = false);
+
+    public sealed class RecordingInterceptor(ObservationRecorder recorder) : ConcurrencyGuardInterceptor
+    {
+        private readonly Guid _instanceId = Guid.NewGuid();
+
+        public override ValueTask OnRequestAsync(ConcurrencyRequestContext context, CancellationToken cancellationToken)
+        {
+            recorder.Add(new Observation("Request", _instanceId));
+            return ValueTask.CompletedTask;
+        }
+
+        public override void OnSavingChanges(ConcurrencySaveContext context) =>
+            recorder.Add(new Observation("Saving", _instanceId, HasHttpPrecondition: context.HasHttpPrecondition));
+
+        public override ValueTask OnSavingChangesAsync(ConcurrencySaveContext context, CancellationToken cancellationToken)
+        {
+            recorder.Add(new Observation("SavingAsync", _instanceId, HasHttpPrecondition: context.HasHttpPrecondition));
+            return ValueTask.CompletedTask;
+        }
+
+        public override ValueTask OnResponseAsync(ConcurrencyResponseContext context, CancellationToken cancellationToken)
+        {
+            recorder.Add(new Observation("Response", _instanceId, context.ETag.ToString()));
+            return ValueTask.CompletedTask;
+        }
+
+        public override ValueTask OnConflictAsync(ConcurrencyConflictContext context, CancellationToken cancellationToken)
+        {
+            recorder.Add(new Observation("Conflict", _instanceId, Kind: context.Kind));
+            return ValueTask.CompletedTask;
+        }
+    }
 }
 
 [ApiController]
 [Route("products")]
 public sealed class ProductsController(HttpTests.TestContext db, IETagAssociation associations) : ControllerBase
 {
+    [HttpPut("{id:guid}/sync-observer")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    public async Task<IActionResult> PutSyncObserver(Guid id, [FromBody] string name)
+    {
+        var product = await db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        product.Name = name;
+        product.Version = Guid.NewGuid().ToByteArray();
+        db.SaveChanges();
+        return NoContent();
+    }
+
     [HttpPost("combined")]
     [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
     public async Task<IActionResult> CreateCombined([FromBody] string name)

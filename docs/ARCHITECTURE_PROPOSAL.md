@@ -54,6 +54,8 @@ The one attribute identifies the resource for both HTTP directions. GET/HEAD sen
 
 The EF layer does not depend on `HttpContext`; the HTTP layer performs no implicit database query. EF Core's tracked original token remains in the SQL UPDATE/DELETE predicate for atomic concurrency validation. The interceptor checks the incoming precondition before writing. It does not retry, overwrite, or call SaveChanges itself.
 
+An optional `IConcurrencyGuardInterceptor` registered through `AddConcurrencyGuard<TContext>(options => options.AddInterceptor<T>())` observes request, pre-save, response, and HTTP 412 phases. Registration is scoped per DbContext type; the same DI instance receives all phases in a request. The EF observer callback has separate synchronous and asynchronous methods. It receives read-only snapshots and cannot return a replacement token or suppress validation. Observer exceptions propagate; an observer that writes to an external audit store after SaveChanges must account for a database operation that may already be committed.
+
 ## Response token selection
 
 For a successful GET/HEAD/POST, the attribute uses the declared mapped entity type and the route key (`id` by default) to find exactly one tracked entity. If the route key exists, it must match the entity's simple primary key. With no route key, the entity must be unique among tracked entries of the declared type. The handler reads the current token through EF metadata and `EntityEntry`. It can therefore send an ETag for `Ok(entity)`, `Ok(dto)`, or `Ok()` without reading a token from the response body. It fails clearly when the tracked resource is missing or ambiguous, and emits no ETag for 404 or error responses.

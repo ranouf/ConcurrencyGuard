@@ -16,6 +16,8 @@ public static class ConcurrencyEndpointExtensions
         endpoint.AddEndpointFilter(async (invocation, next) =>
         {
             var http = invocation.HttpContext;
+            var observers = http.RequestServices.GetRequiredService<IConcurrencyGuardInterceptorDispatcher>();
+            await ConcurrencyGuardObserverNotifications.RequestAsync(observers, http, typeof(TContext), typeof(TEntity), routeKey);
             if (ConcurrencyHttp.IsMutationMethod(http))
             {
                 var state = http.RequestServices.GetRequiredService<ConcurrencyRequestState>();
@@ -25,9 +27,18 @@ public static class ConcurrencyEndpointExtensions
                 object? mutationResult;
                 try { mutationResult = await next(invocation); }
                 catch (DbUpdateConcurrencyException conflict) when (ConcurrencyHttp.IsTargetConflict(conflict, precondition))
-                { return Results.Problem(statusCode: 412, title: "The resource changed before the update completed."); }
+                {
+                    await ConcurrencyGuardObserverNotifications.ConflictAsync(observers, http, typeof(TContext), typeof(TEntity),
+                        routeKey, ConcurrencyConflictKind.DatabaseConflict);
+                    return Results.Problem(statusCode: 412, title: "The resource changed before the update completed.");
+                }
                 catch (ConcurrencyPreconditionException error)
-                { return Results.Problem(statusCode: error.StatusCode, title: error.Message); }
+                {
+                    if (error.StatusCode == 412)
+                        await ConcurrencyGuardObserverNotifications.ConflictAsync(observers, http, typeof(TContext), typeof(TEntity),
+                            routeKey, ConcurrencyConflictKind.PreconditionFailed);
+                    return Results.Problem(statusCode: error.StatusCode, title: error.Message);
+                }
                 if (!precondition.Evaluated && mutationResult is not IStatusCodeHttpResult { StatusCode: 404 })
                 {
                     if (precondition.Tags is null) return Results.Problem(statusCode: 428, title: "An If-Match header is required.");
@@ -44,7 +55,10 @@ public static class ConcurrencyEndpointExtensions
                 : ConcurrencyHttp.ResourceTag(http.RequestServices.GetRequiredService<TContext>(), http, typeof(TEntity), routeKey);
             try
             {
-                if (ConcurrencyHttp.IsReadMethod(http) && ConcurrencyHttp.NotModified(http, tag)) return Results.StatusCode(304);
+                var notModified = ConcurrencyHttp.IsReadMethod(http) && ConcurrencyHttp.NotModified(http, tag);
+                await ConcurrencyGuardObserverNotifications.ResponseAsync(observers, http, typeof(TContext), typeof(TEntity),
+                    routeKey, notModified ? 304 : result is IStatusCodeHttpResult status ? status.StatusCode ?? 200 : 200, tag);
+                if (notModified) return Results.StatusCode(304);
             }
             catch (ConcurrencyPreconditionException error)
             {
