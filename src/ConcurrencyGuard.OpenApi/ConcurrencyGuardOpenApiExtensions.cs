@@ -48,6 +48,8 @@ public static class ConcurrencyGuardOpenApiExtensions
                 if (!creationPost) AddHeaderParameter(operation, "If-Match", true);
                 var problemSchema = await context.GetOrCreateSchemaAsync(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails), null, cancellationToken);
                 foreach (var (status, description) in new[] { ("400", "Malformed conditional header"), ("412", "Precondition Failed"), ("428", "Precondition Required") })
+                {
+                    if (creationPost && status == "428") continue;
                     operation.Responses[status] = new OpenApiResponse
                     {
                         Description = description,
@@ -56,6 +58,7 @@ public static class ConcurrencyGuardOpenApiExtensions
                             ["application/problem+json"] = new OpenApiMediaType { Schema = problemSchema }
                         }
                     };
+                }
             }
         }));
 #else
@@ -127,6 +130,8 @@ public static class ConcurrencyGuardOpenApiExtensions
                 if (!creationPost) AddHeaderParameter(operation, "If-Match", true);
                 var schema = context.SchemaGenerator.GenerateSchema(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails), context.SchemaRepository);
                 foreach (var (status, description) in new[] { ("400", "Malformed conditional header"), ("412", "Precondition Failed"), ("428", "Precondition Required") })
+                {
+                    if (creationPost && status == "428") continue;
                     operation.Responses[status] = new OpenApiResponse
                     {
                         Description = description,
@@ -135,6 +140,7 @@ public static class ConcurrencyGuardOpenApiExtensions
                             ["application/problem+json"] = new OpenApiMediaType { Schema = schema }
                         }
                     };
+                }
             }
         }
 
