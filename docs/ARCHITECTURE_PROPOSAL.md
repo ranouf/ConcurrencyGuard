@@ -64,6 +64,8 @@ A no-tracking query, detached result, or direct SQL DTO projection has no recove
 
 `If-None-Match` on GET/HEAD can return 304. Missing required `If-Match` returns 428, malformed syntax 400, and a failed precondition 412. RFC 9110 section 9.3.4 prohibits an automatic ETag on a successful PUT when the request representation was transformed before storage, so the unified attribute does not emit one on PUT.
 
+For a route without a primary-key parameter, explicitly set `RouteKey = ""` (or `routeKey: ""` for Minimal APIs). The endpoint must track exactly one entity of the declared type and select the correct logical resource itself. A collection updated as a unit needs a persistent version row advanced in the same transaction as the collection; every writer must follow that rule. A conditional creation PUT additionally sets `AllowCreateIfAbsent = true` (or `allowCreateIfAbsent: true`). It accepts `If-None-Match: *` for insertion or `If-Match` for update, never both. The SaveChanges interceptor validates the Added or Modified entity before SQL executes. A unique database constraint on the logical identity closes the simultaneous creation race; the application maps that constraint's violation to 412. See [ADR 0005](adr/0005-unidentified-resources-and-conditional-creation.md).
+
 ## Limits
 
 The first version supports one protected modified entity and one effective protected SaveChanges per HTTP mutation. Background saves retain normal EF Core optimistic concurrency. `ExecuteUpdate`, `ExecuteDelete`, raw SQL, bulk writes, context pooling, and detached updates bypass the automatic SaveChanges path. An independent design-time factory must call `UseConcurrencyGuard()`; factory-created runtime contexts require separate validation.

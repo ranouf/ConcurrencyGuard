@@ -46,7 +46,9 @@ public sealed class ConcurrencySaveChangesInterceptor(
         if (db is null || precondition is null) return;
         db.ChangeTracker.DetectChanges();
         var candidates = db.ChangeTracker.Entries()
-            .Where(entry => entry.Entity is IConcurrencyEntity && entry.State is EntityState.Modified or EntityState.Deleted)
+            .Where(entry => entry.Entity is IConcurrencyEntity &&
+                            (entry.State is EntityState.Modified or EntityState.Deleted ||
+                             (precondition.AllowCreateIfAbsent && entry.State == EntityState.Added)))
             .ToArray();
         if (precondition.ContextType != db.GetType())
         {
@@ -59,8 +61,23 @@ public sealed class ConcurrencySaveChangesInterceptor(
         if (candidates.Length != 1)
             throw new InvalidOperationException("The request modifies multiple protected entities; explicitly identify the resource before saving.");
         var target = candidates[0];
-        if (!precondition.EntityType.IsAssignableFrom(target.Metadata.ClrType) || !KeyMatches(target, precondition.Key))
+        if (precondition.Key is null && db.ChangeTracker.Entries().Count(entry =>
+                precondition.EntityType.IsAssignableFrom(entry.Metadata.ClrType) && entry.State != EntityState.Detached) != 1)
+            throw new InvalidOperationException("A route-free precondition requires exactly one tracked resource of the declared type.");
+        if (!precondition.EntityType.IsAssignableFrom(target.Metadata.ClrType) ||
+            (precondition.Key is not null && !KeyMatches(target, precondition.Key)))
             throw new InvalidOperationException("The modified entity does not match the resource identified by the HTTP route.");
+
+        if (precondition.CreateIfAbsent)
+        {
+            precondition.MarkEvaluated(target.Entity);
+            if (target.State != EntityState.Added)
+                throw new ConcurrencyPreconditionException(412, "The resource already exists.");
+            return;
+        }
+
+        if (target.State == EntityState.Added)
+            throw new ConcurrencyPreconditionException(412, "If-Match cannot create a missing resource.");
 
         if (precondition.Tags is null)
             throw new ConcurrencyPreconditionException(428, "An If-Match header is required.");

@@ -61,6 +61,61 @@ public sealed class HttpTests
     }
 
     [Fact]
+    public async Task Collection_without_route_id_uses_one_tracked_version_row()
+    {
+        await using var fixture = await Fixture.Create();
+        var tag = (await fixture.Client.GetAsync("/sample-defaults")).Headers.ETag!.ToString();
+        var request = new HttpRequestMessage(HttpMethod.Put, "/sample-defaults") { Content = JsonContent("Sample B") };
+        request.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(request)).StatusCode);
+        var stale = new HttpRequestMessage(HttpMethod.Put, "/sample-defaults") { Content = JsonContent("Sample C") };
+        stale.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
+        Assert.NotEqual(tag, (await fixture.Client.GetAsync("/sample-defaults")).Headers.ETag!.ToString());
+    }
+
+    [Fact]
+    public async Task Minimal_api_supports_collection_without_route_id()
+    {
+        await using var fixture = await Fixture.Create();
+        var tag = (await fixture.Client.GetAsync("/minimal/sample-defaults")).Headers.ETag!.ToString();
+        var request = new HttpRequestMessage(HttpMethod.Put, "/minimal/sample-defaults") { Content = JsonContent("Sample D") };
+        request.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(request)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Unidentified_resource_can_be_created_only_if_absent_then_updated_by_etag()
+    {
+        await using var fixture = await Fixture.Create();
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.Client.GetAsync("/sample-external-handle")).StatusCode);
+        Assert.Equal((HttpStatusCode)428, (await fixture.Client.PutAsync("/sample-external-handle", JsonContent("example-user"))).StatusCode);
+        var malformed = new HttpRequestMessage(HttpMethod.Put, "/sample-external-handle") { Content = JsonContent("example-user") };
+        malformed.Headers.TryAddWithoutValidation("If-None-Match", "\"old\"");
+        Assert.Equal(HttpStatusCode.BadRequest, (await fixture.Client.SendAsync(malformed)).StatusCode);
+        var both = new HttpRequestMessage(HttpMethod.Put, "/sample-external-handle") { Content = JsonContent("example-user") };
+        both.Headers.TryAddWithoutValidation("If-Match", "\"old\"");
+        both.Headers.TryAddWithoutValidation("If-None-Match", "*");
+        Assert.Equal(HttpStatusCode.BadRequest, (await fixture.Client.SendAsync(both)).StatusCode);
+        var absentWithIfMatch = new HttpRequestMessage(HttpMethod.Put, "/sample-external-handle") { Content = JsonContent("other-user") };
+        absentWithIfMatch.Headers.TryAddWithoutValidation("If-Match", "\"unused\"");
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(absentWithIfMatch)).StatusCode);
+        var create = new HttpRequestMessage(HttpMethod.Put, "/sample-external-handle") { Content = JsonContent("example-user") };
+        create.Headers.TryAddWithoutValidation("If-None-Match", "*");
+        Assert.Equal(HttpStatusCode.Created, (await fixture.Client.SendAsync(create)).StatusCode);
+        var tag = (await fixture.Client.GetAsync("/sample-external-handle")).Headers.ETag!.ToString();
+        var duplicate = new HttpRequestMessage(HttpMethod.Put, "/sample-external-handle") { Content = JsonContent("other-user") };
+        duplicate.Headers.TryAddWithoutValidation("If-None-Match", "*");
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(duplicate)).StatusCode);
+        var update = new HttpRequestMessage(HttpMethod.Put, "/sample-external-handle") { Content = JsonContent("other-user") };
+        update.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(update)).StatusCode);
+        var stale = new HttpRequestMessage(HttpMethod.Put, "/sample-external-handle") { Content = JsonContent("third-user") };
+        stale.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
+    }
+
+    [Fact]
     public async Task Missing_and_malformed_preconditions_are_rejected()
     {
         await using var fixture = await Fixture.Create();
@@ -125,6 +180,25 @@ public sealed class HttpTests
         malformed.Headers.TryAddWithoutValidation("If-Match", "bad-tag");
         Assert.Equal(HttpStatusCode.BadRequest, (await fixture.Client.SendAsync(malformed)).StatusCode);
 
+        var update = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Updated") };
+        update.Headers.TryAddWithoutValidation("If-Match", tag);
+        var saved = await fixture.Client.SendAsync(update);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
+
+        var stale = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Stale") };
+        stale.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
+    }
+    [Fact]
+    public async Task Minimal_api_can_opt_into_if_match_on_post()
+    {
+        await using var fixture = await Fixture.Create();
+        var url = $"/minimal/products/{fixture.Id}/post-mutation";
+        var tag = (await fixture.Client.GetAsync($"/minimal/products/{fixture.Id}")).Headers.ETag?.ToString();
+        Assert.NotNull(tag);
+
+        Assert.Equal((HttpStatusCode)428, (await fixture.Client.PostAsync(url, JsonContent("Missing"))).StatusCode);
         var update = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Updated") };
         update.Headers.TryAddWithoutValidation("If-Match", tag);
         var saved = await fixture.Client.SendAsync(update);
@@ -336,6 +410,20 @@ public sealed class HttpTests
         public byte[] Version { get; set; } = [];
     }
 
+    public sealed class SampleDefaultsVersion : IConcurrencyEntity
+    {
+        public int Id { get; set; }
+        public string Value { get; set; } = string.Empty;
+        public byte[] Version { get; set; } = [];
+    }
+
+    public sealed class SampleExternalHandle : IConcurrencyEntity
+    {
+        public int Id { get; set; }
+        public string Handle { get; set; } = string.Empty;
+        public byte[] Version { get; set; } = [];
+    }
+
     public sealed record ProductDto(Guid Id, string Name);
 
     public abstract class BaseResource : IConcurrencyEntity
@@ -350,10 +438,14 @@ public sealed class HttpTests
     public sealed class TestContext(DbContextOptions<TestContext> options) : DbContext(options)
     {
         public DbSet<Product> Products => Set<Product>();
+        public DbSet<SampleDefaultsVersion> SampleDefaults => Set<SampleDefaultsVersion>();
+        public DbSet<SampleExternalHandle> SampleExternalHandles => Set<SampleExternalHandle>();
         public DbSet<BaseResource> Resources => Set<BaseResource>();
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.Entity<Product>().Property(product => product.Version).IsConcurrencyToken();
+            modelBuilder.Entity<SampleDefaultsVersion>().Property(item => item.Version).IsConcurrencyToken();
+            modelBuilder.Entity<SampleExternalHandle>().Property(item => item.Version).IsConcurrencyToken();
             modelBuilder.Entity<BaseResource>().Property(resource => resource.Version).IsConcurrencyToken();
             modelBuilder.Entity<DerivedResource>();
         }
@@ -411,6 +503,20 @@ public sealed class HttpTests
                     app.UseEndpoints(endpoints =>
                     {
                         endpoints.MapControllers();
+                        endpoints.MapGet("/minimal/sample-defaults", async (TestContext db) =>
+                        {
+                            var row = await db.SampleDefaults.FindAsync(1);
+                            return row is null ? Results.NotFound() : Results.Ok(row.Value);
+                        }).WithConcurrencyETag<TestContext, SampleDefaultsVersion>(routeKey: "");
+                        endpoints.MapPut("/minimal/sample-defaults", async (HttpRequest request, TestContext db) =>
+                        {
+                            var row = await db.SampleDefaults.FindAsync(1);
+                            if (row is null) return Results.NotFound();
+                            row.Value = (await request.ReadFromJsonAsync<string>())!;
+                            row.Version = Guid.NewGuid().ToByteArray();
+                            await db.SaveChangesAsync();
+                            return Results.NoContent();
+                        }).WithConcurrencyETag<TestContext, SampleDefaultsVersion>(routeKey: "");
                         endpoints.MapGet("/minimal/products/{id:guid}", async (Guid id, TestContext db) =>
                         {
                             var product = await db.Products.FindAsync(id);
@@ -421,7 +527,15 @@ public sealed class HttpTests
                             var product = await db.Products.FindAsync(id);
                             return product is null ? Results.NotFound() : Results.Ok();
                         }).WithConcurrencyETag<TestContext, Product>();
-                        endpoints.MapPut("/minimal/products/{id:guid}", async (Guid id, HttpRequest request, TestContext db) =>
+                        endpoints.MapPost("/minimal/products/{id:guid}/post-mutation", async (Guid id, HttpRequest request, TestContext db) =>
+                        {
+                            var product = await db.Products.FindAsync(id);
+                            if (product is null) return Results.NotFound();
+                            product.Name = (await request.ReadFromJsonAsync<string>())!;
+                            product.Version = Guid.NewGuid().ToByteArray();
+                            await db.SaveChangesAsync();
+                            return Results.Ok(product);
+                        }).WithConcurrencyETag<TestContext, Product>(requireIfMatchOnPost: true);                        endpoints.MapPut("/minimal/products/{id:guid}", async (Guid id, HttpRequest request, TestContext db) =>
                         {
                             var product = await db.Products.FindAsync(id);
                             if (product is null) return Results.NotFound();
@@ -438,6 +552,7 @@ public sealed class HttpTests
             var id = Guid.NewGuid();
             var otherId = Guid.NewGuid();
             db.Products.Add(new Product { Id = id, Name = "Original", Version = Guid.NewGuid().ToByteArray() });
+            db.SampleDefaults.Add(new SampleDefaultsVersion { Id = 1, Value = "Sample A", Version = Guid.NewGuid().ToByteArray() });
             db.Products.Add(new Product { Id = otherId, Name = "Second", Version = Guid.NewGuid().ToByteArray() });
             db.Resources.Add(new DerivedResource { Id = id, Name = "Original", Version = Guid.NewGuid().ToByteArray() });
             await db.SaveChangesAsync();
@@ -501,6 +616,62 @@ public sealed class HttpTests
             recorder.Add(new Observation("Conflict", _instanceId, Kind: context.Kind));
             return ValueTask.CompletedTask;
         }
+    }
+}
+
+[ApiController]
+[Route("sample-defaults")]
+public sealed class SampleDefaultsController(HttpTests.TestContext db) : ControllerBase
+{
+    [HttpGet]
+    [ConcurrencyETag(typeof(HttpTests.SampleDefaultsVersion), RouteKey = "")]
+    public async Task<IActionResult> Get()
+    {
+        var row = await db.SampleDefaults.FindAsync(1);
+        return row is null ? NotFound() : Ok(row.Value);
+    }
+
+    [HttpPut]
+    [ConcurrencyETag(typeof(HttpTests.SampleDefaultsVersion), RouteKey = "")]
+    public async Task<IActionResult> Put([FromBody] string value)
+    {
+        var row = await db.SampleDefaults.FindAsync(1);
+        if (row is null) return NotFound();
+        row.Value = value;
+        row.Version = Guid.NewGuid().ToByteArray();
+        await db.SaveChangesAsync();
+        return NoContent();
+    }
+}
+
+[ApiController]
+[Route("sample-external-handle")]
+public sealed class SampleExternalHandleController(HttpTests.TestContext db) : ControllerBase
+{
+    [HttpGet]
+    [ConcurrencyETag(typeof(HttpTests.SampleExternalHandle), RouteKey = "")]
+    public async Task<IActionResult> Get()
+    {
+        var row = await db.SampleExternalHandles.FindAsync(1);
+        return row is null ? NotFound() : Ok(row.Handle);
+    }
+
+    [HttpPut]
+    [ConcurrencyETag(typeof(HttpTests.SampleExternalHandle), RouteKey = "", AllowCreateIfAbsent = true)]
+    public async Task<IActionResult> Put([FromBody] string handle)
+    {
+        var row = await db.SampleExternalHandles.FindAsync(1);
+        if (row is null)
+        {
+            db.SampleExternalHandles.Add(new HttpTests.SampleExternalHandle
+                { Id = 1, Handle = handle, Version = Guid.NewGuid().ToByteArray() });
+            await db.SaveChangesAsync();
+            return StatusCode(201);
+        }
+        row.Handle = handle;
+        row.Version = Guid.NewGuid().ToByteArray();
+        await db.SaveChangesAsync();
+        return NoContent();
     }
 }
 

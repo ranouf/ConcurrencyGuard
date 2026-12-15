@@ -9,20 +9,21 @@ namespace ConcurrencyGuard.AspNetCore;
 public static class ConcurrencyEndpointExtensions
 {
     /// <summary>Generates ETags on reads/creates and requires If-Match on updates/deletes.</summary>
-    public static RouteHandlerBuilder WithConcurrencyETag<TContext, TEntity>(this RouteHandlerBuilder endpoint, string routeKey = "id")
+    public static RouteHandlerBuilder WithConcurrencyETag<TContext, TEntity>(this RouteHandlerBuilder endpoint,
+        string routeKey = "id", bool requireIfMatchOnPost = false, bool allowCreateIfAbsent = false)
         where TContext : DbContext where TEntity : IConcurrencyEntity
     {
-        endpoint.WithMetadata(new ConcurrencyETagEndpointMetadata());
+        endpoint.WithMetadata(new ConcurrencyETagEndpointMetadata(requireIfMatchOnPost, allowCreateIfAbsent));
         endpoint.AddEndpointFilter(async (invocation, next) =>
         {
             var http = invocation.HttpContext;
             var observers = http.RequestServices.GetRequiredService<IConcurrencyGuardInterceptorDispatcher>();
             await ConcurrencyGuardObserverNotifications.RequestAsync(observers, http, typeof(TContext), typeof(TEntity), routeKey);
-            if (ConcurrencyHttp.IsMutationMethod(http))
+            if (ConcurrencyHttp.IsMutationMethod(http, requireIfMatchOnPost))
             {
                 var state = http.RequestServices.GetRequiredService<ConcurrencyRequestState>();
                 ConcurrencyPrecondition precondition;
-                try { precondition = ConcurrencyHttp.Start<TContext>(http, state, typeof(TEntity), routeKey); }
+                try { precondition = ConcurrencyHttp.Start<TContext>(http, state, typeof(TEntity), routeKey, allowCreateIfAbsent); }
                 catch (ConcurrencyPreconditionException error) { return Results.Problem(statusCode: error.StatusCode, title: error.Message); }
                 object? mutationResult;
                 try { mutationResult = await next(invocation); }
@@ -41,7 +42,12 @@ public static class ConcurrencyEndpointExtensions
                 }
                 if (!precondition.Evaluated && mutationResult is not IStatusCodeHttpResult { StatusCode: 404 })
                 {
-                    if (precondition.Tags is null) return Results.Problem(statusCode: 428, title: "An If-Match header is required.");
+                    if (precondition.Tags is null && !precondition.CreateIfAbsent)
+                        return Results.Problem(statusCode: 428, title: "An If-Match header is required.");
+                    if (precondition.CreateIfAbsent && http.RequestServices.GetRequiredService<TContext>().ChangeTracker.Entries()
+                            .Any(entry => typeof(TEntity).IsAssignableFrom(entry.Metadata.ClrType) &&
+                                          entry.State != EntityState.Detached))
+                        return Results.Problem(statusCode: 412, title: "The resource already exists.");
                     throw new InvalidOperationException("The endpoint completed without evaluating its required If-Match precondition.");
                 }
                 return mutationResult;
