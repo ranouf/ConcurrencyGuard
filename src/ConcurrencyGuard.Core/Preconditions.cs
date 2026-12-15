@@ -11,22 +11,29 @@ public interface IConcurrencyPreconditionAccessor
 public sealed class ConcurrencyPrecondition
 {
     /// <summary>Creates a precondition tied to an entity type and primary key.</summary>
-    public ConcurrencyPrecondition(Type contextType, Type entityType, string key, ETagSet? tags)
+    public ConcurrencyPrecondition(Type contextType, Type entityType, string? key, ETagSet? tags,
+        bool createIfAbsent = false, bool allowCreateIfAbsent = false)
     {
         ContextType = contextType;
         EntityType = entityType;
         Key = key;
         Tags = tags;
+        CreateIfAbsent = createIfAbsent;
+        AllowCreateIfAbsent = allowCreateIfAbsent;
     }
 
     /// <summary>The context that owns the resource.</summary>
     public Type ContextType { get; }
     /// <summary>The mapped entity type.</summary>
     public Type EntityType { get; }
-    /// <summary>The route primary key.</summary>
-    public string Key { get; }
+    /// <summary>The route primary key, or null when the endpoint selects one tracked resource.</summary>
+    public string? Key { get; }
     /// <summary>Client-supplied tags.</summary>
     public ETagSet? Tags { get; }
+    /// <summary>Whether the client requires the resource to be absent before insertion.</summary>
+    public bool CreateIfAbsent { get; }
+    /// <summary>Whether an insert is a supported outcome for this endpoint.</summary>
+    public bool AllowCreateIfAbsent { get; }
     /// <summary>Whether SaveChanges evaluated this precondition.</summary>
     public bool Evaluated { get; private set; }
     /// <summary>Whether a protected SaveChanges completed.</summary>

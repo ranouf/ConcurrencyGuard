@@ -28,10 +28,11 @@ internal sealed class ConcurrencyMvcFilter<TContext>(
         if (!AppliesToThisContext(attribute.ContextType)) { await next(); return; }
         await ConcurrencyGuardObserverNotifications.RequestAsync(observers, context.HttpContext,
             typeof(TContext), attribute.EntityType, attribute.RouteKey);
-        if (!ConcurrencyHttp.IsMutationMethod(context.HttpContext)) { await next(); return; }
+        if (!ConcurrencyHttp.IsMutationMethod(context.HttpContext, attribute.RequireIfMatchOnPost)) { await next(); return; }
         try
         {
-            var precondition = ConcurrencyHttp.Start<TContext>(context.HttpContext, state, attribute.EntityType, attribute.RouteKey);
+            var precondition = ConcurrencyHttp.Start<TContext>(context.HttpContext, state, attribute.EntityType,
+                attribute.RouteKey, attribute.AllowCreateIfAbsent);
             var executed = await next();
             if (executed.Exception is DbUpdateConcurrencyException conflict && ConcurrencyHttp.IsTargetConflict(conflict, precondition))
             {
@@ -51,8 +52,12 @@ internal sealed class ConcurrencyMvcFilter<TContext>(
             else if (executed.Exception is null && executed.Result is not NotFoundResult and not NotFoundObjectResult && !precondition.Evaluated &&
                      context.HttpContext.Response.StatusCode is >= 200 and < 300)
             {
-                if (precondition.Tags is null)
+                if (precondition.Tags is null && !precondition.CreateIfAbsent)
                     executed.Result = ConcurrencyHttp.Problem(new ConcurrencyPreconditionException(428, "An If-Match header is required."));
+                else if (precondition.CreateIfAbsent && services.GetRequiredService<TContext>().ChangeTracker.Entries()
+                             .Any(entry => attribute.EntityType.IsAssignableFrom(entry.Metadata.ClrType) &&
+                                           entry.State != EntityState.Detached))
+                    executed.Result = ConcurrencyHttp.Problem(new ConcurrencyPreconditionException(412, "The resource already exists."));
                 else
                     throw new InvalidOperationException("The endpoint completed without evaluating its required If-Match precondition.");
             }

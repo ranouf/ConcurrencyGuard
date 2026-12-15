@@ -9,21 +9,37 @@ namespace ConcurrencyGuard.AspNetCore;
 
 internal static class ConcurrencyHttp
 {
-    public static ConcurrencyPrecondition Start<TContext>(HttpContext http, ConcurrencyRequestState state, Type entityType, string routeKey)
+    public static ConcurrencyPrecondition Start<TContext>(HttpContext http, ConcurrencyRequestState state, Type entityType, string routeKey, bool allowCreateIfAbsent = false)
         where TContext : DbContext
     {
         if (!typeof(IConcurrencyEntity).IsAssignableFrom(entityType))
             throw new InvalidOperationException($"{entityType.Name} does not implement IConcurrencyEntity.");
-        if (!http.Request.RouteValues.TryGetValue(routeKey, out var value) || value is null)
+        var hasRouteKey = http.Request.RouteValues.TryGetValue(routeKey, out var value) && value is not null;
+        if (!hasRouteKey && !string.IsNullOrEmpty(routeKey))
             throw new InvalidOperationException($"Route parameter '{routeKey}' is required for concurrency protection.");
         var header = http.Request.Headers.IfMatch.ToString();
+        var noneMatch = http.Request.Headers.IfNoneMatch.ToString();
+        if (!string.IsNullOrWhiteSpace(noneMatch) && !allowCreateIfAbsent)
+            throw new ConcurrencyPreconditionException(400, "If-None-Match is not supported for this mutation.");
+        if (!string.IsNullOrWhiteSpace(header) && !string.IsNullOrWhiteSpace(noneMatch))
+            throw new ConcurrencyPreconditionException(400, "Send only one concurrency precondition.");
+        var createIfAbsent = false;
+        if (!string.IsNullOrWhiteSpace(noneMatch))
+        {
+            if (noneMatch.Trim() != "*")
+                throw new ConcurrencyPreconditionException(400, "Creation requires If-None-Match: *.");
+            createIfAbsent = true;
+        }
+        if (allowCreateIfAbsent && string.IsNullOrWhiteSpace(header) && !createIfAbsent)
+            throw new ConcurrencyPreconditionException(428, "If-Match or If-None-Match: * is required.");
         ETagSet? tags = null;
         if (!string.IsNullOrWhiteSpace(header))
         {
             try { tags = ETagSet.Parse(header); }
             catch (FormatException) { throw new ConcurrencyPreconditionException(400, "The If-Match header is malformed."); }
         }
-        var precondition = new ConcurrencyPrecondition(typeof(TContext), entityType, Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)!, tags);
+        var precondition = new ConcurrencyPrecondition(typeof(TContext), entityType,
+            hasRouteKey ? Convert.ToString(value, CultureInfo.InvariantCulture) : null, tags, createIfAbsent, allowCreateIfAbsent);
         state.Set(precondition);
         return precondition;
     }
@@ -35,6 +51,8 @@ internal static class ConcurrencyHttp
         if (db.Model.FindEntityType(entityType) is null)
             throw new InvalidOperationException($"{entityType.Name} is not mapped by {typeof(TContext).Name}.");
         var hasRouteKey = http.Request.RouteValues.TryGetValue(routeKey, out var routeValue) && routeValue is not null;
+        if (!hasRouteKey && !string.IsNullOrEmpty(routeKey) && !HttpMethods.IsPost(http.Request.Method))
+            throw new InvalidOperationException($"Route parameter '{routeKey}' is required for concurrency protection.");
         var candidates = db.ChangeTracker.Entries()
             .Where(entry => entityType.IsAssignableFrom(entry.Metadata.ClrType) && entry.State != EntityState.Detached &&
                             (!hasRouteKey || ResourceKeyMatches(entry, routeValue!)))
@@ -76,8 +94,10 @@ internal static class ConcurrencyHttp
 
     public static bool IsReadMethod(HttpContext http) => HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method);
 
-    public static bool IsMutationMethod(HttpContext http) =>
-        HttpMethods.IsPut(http.Request.Method) || HttpMethods.IsPatch(http.Request.Method) || HttpMethods.IsDelete(http.Request.Method);
+    public static bool IsMutationMethod(HttpContext http, bool requireIfMatchOnPost = false) =>
+        HttpMethods.IsPut(http.Request.Method) || HttpMethods.IsPatch(http.Request.Method) ||
+        HttpMethods.IsDelete(http.Request.Method) ||
+        (requireIfMatchOnPost && HttpMethods.IsPost(http.Request.Method));
 
     public static bool CanEmitTag(HttpContext http) => IsReadMethod(http) || HttpMethods.IsPost(http.Request.Method);
 
