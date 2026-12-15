@@ -41,7 +41,7 @@ public async Task<IActionResult> Put(Guid id, ProductDto input)
 }
 ```
 
-The one attribute identifies the resource for both HTTP directions. GET/HEAD send its current token in the response `ETag`, independent of the action result value. PUT/PATCH/DELETE require the client's `If-Match`. POST can send the refreshed token for one tracked resource. Native ASP.NET Core result methods remain intact. The Minimal API equivalent is `.WithConcurrencyETag<TContext, TEntity>()` on each relevant endpoint.
+The one attribute identifies the resource for both HTTP directions. GET/HEAD send its current token in the response `ETag`, independent of the action result value. PUT/PATCH/DELETE require the client's `If-Match`. On POST, the SaveChanges interceptor uses EF Core state: `Added` permits creation without `If-Match`, while `Modified` or `Deleted` requires it. Successful POST responses send the refreshed token for one tracked resource. Native ASP.NET Core result methods remain intact. The Minimal API equivalent is `.WithConcurrencyETag<TContext, TEntity>()` on each relevant endpoint.
 
 ## Packages and boundaries
 
@@ -58,11 +58,13 @@ An optional `IConcurrencyGuardInterceptor` registered through `AddConcurrencyGua
 
 ## Response token selection
 
-For a successful GET/HEAD/POST, the attribute uses the declared mapped entity type and the route key (`id` by default) to find exactly one tracked entity. If the route key exists, it must match the entity's simple primary key. With no route key, the entity must be unique among tracked entries of the declared type. The handler reads the current token through EF metadata and `EntityEntry`. It can therefore send an ETag for `Ok(entity)`, `Ok(dto)`, or `Ok()` without reading a token from the response body. It fails clearly when the tracked resource is missing or ambiguous, and emits no ETag for 404 or error responses.
+For a successful GET/HEAD/POST/PUT, the attribute uses the declared mapped entity type and route key (`id` by default) to find exactly one tracked entity. The route key must match the entity's simple primary key. Only a creation POST may omit the route key; its saved entity must be unique among tracked entries of the declared type. The handler reads the refreshed token through EF metadata and `EntityEntry`, without an extra query. It can send an ETag for `Ok(entity)`, `Ok(dto)`, or `Ok()` without reading a token from the response body. It fails clearly when the tracked resource is missing or ambiguous, and emits no ETag for DELETE, 404, or error responses.
 
 A no-tracking query, detached result, or direct SQL DTO projection has no recoverable shadow value in EF's change tracker. The application can project a verified token and associate the exact returned object with `IETagAssociation`, without exposing the token in JSON. No token is guessed from a DTO key. Multiple contexts require explicit `ContextType` selection. The application must ensure the rowversion changes whenever the selected HTTP representation changes.
 
-`If-None-Match` on GET/HEAD can return 304. Missing required `If-Match` returns 428, malformed syntax 400, and a failed precondition 412. RFC 9110 section 9.3.4 prohibits an automatic ETag on a successful PUT when the request representation was transformed before storage, so the unified attribute does not emit one on PUT.
+`If-None-Match` on GET/HEAD can return 304. Missing required `If-Match` returns 428, malformed syntax 400, and a failed precondition 412. Successful PUT responses emit the refreshed tracked EF token in `ETag`, including on 204 responses, so the client can use it for the next `If-Match` without a GET. This intentionally differs from RFC 9110 section 9.3.4 when an application transforms the incoming PUT representation. The application may still provide a GET when a client needs the updated representation.
+
+For a protected POST, EF state decides whether it is a creation (`Added`) or mutation (`Modified`/`Deleted`). A mutation requires a route key and `If-Match`; creation omits `If-Match` and may omit a route key. An `If-Match` supplied for creation returns 412. Exactly one protected entity must be saved in one SaveChanges; otherwise the request fails with a server error. An external call before SaveChanges may already have occurred when precondition validation fails.
 
 ## Limits
 

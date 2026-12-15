@@ -91,6 +91,8 @@ public sealed class SqlServerTests
                     app.UseEndpoints(endpoints => endpoints.MapControllers());
                 }));
             using var client = httpServer.CreateClient();
+            using var verificationScope = provider.CreateScope();
+            var verification = verificationScope.ServiceProvider.GetRequiredService<TestContext>();
             var create = await client.PostAsync("/sql-products", new StringContent("\"Created\"", System.Text.Encoding.UTF8, "application/json"));
             Assert.Equal(System.Net.HttpStatusCode.Created, create.StatusCode);
             var createdTag = create.Headers.ETag?.ToString();
@@ -99,6 +101,8 @@ public sealed class SqlServerTests
             {
                 var createdId = createdJson.RootElement.GetProperty("id").GetGuid();
                 Assert.Equal(createdTag, (await client.GetAsync($"/sql-products/{createdId}")).Headers.ETag?.ToString());
+                Assert.Equal(createdTag, ETag.FromToken(await verification.Products.Where(product => product.Id == createdId)
+                    .Select(product => EF.Property<byte[]>(product, "RowVersion")).SingleAsync()).ToString());
             }
             var get = await client.GetAsync($"/sql-products/{id}");
             Assert.Equal(System.Net.HttpStatusCode.OK, get.StatusCode);
@@ -116,9 +120,12 @@ public sealed class SqlServerTests
                 Content = System.Net.Http.Json.JsonContent.Create(new SqlProductDto(id, "DTO update"))
             };
             dtoPut.Headers.TryAddWithoutValidation("If-Match", httpTag);
-            Assert.Equal(System.Net.HttpStatusCode.NoContent, (await client.SendAsync(dtoPut)).StatusCode);
+            var dtoSaved = await client.SendAsync(dtoPut);
+            Assert.Equal(System.Net.HttpStatusCode.NoContent, dtoSaved.StatusCode);
+            Assert.NotNull(dtoSaved.Headers.ETag);
+            Assert.NotEqual(httpTag, dtoSaved.Headers.ETag?.ToString());
             var dtoUpdated = await client.GetAsync($"/sql-products/{id}");
-            Assert.NotEqual(httpTag, dtoUpdated.Headers.ETag?.ToString());
+            Assert.Equal(dtoSaved.Headers.ETag?.ToString(), dtoUpdated.Headers.ETag?.ToString());
             httpTag = dtoUpdated.Headers.ETag!.ToString();
             var detachedRequest = new HttpRequestMessage(HttpMethod.Put, $"/sql-products/{id}/detached")
             {
@@ -132,15 +139,42 @@ public sealed class SqlServerTests
                 Content = new StringContent("\"HTTP update\"", System.Text.Encoding.UTF8, "application/json")
             };
             put.Headers.TryAddWithoutValidation("If-Match", httpTag);
-            Assert.Equal(System.Net.HttpStatusCode.NoContent, (await client.SendAsync(put)).StatusCode);
+            var putSaved = await client.SendAsync(put);
+            Assert.Equal(System.Net.HttpStatusCode.NoContent, putSaved.StatusCode);
+            Assert.NotEqual(httpTag, putSaved.Headers.ETag?.ToString());
+            Assert.Equal(putSaved.Headers.ETag?.ToString(), ETag.FromToken(await verification.Products
+                .Where(product => product.Id == id).Select(product => EF.Property<byte[]>(product, "RowVersion")).SingleAsync()).ToString());
             var nextGet = await client.GetAsync($"/sql-products/{id}");
-            Assert.NotEqual(httpTag, nextGet.Headers.ETag!.ToString());
+            Assert.Equal(putSaved.Headers.ETag?.ToString(), nextGet.Headers.ETag!.ToString());
             var staleHttp = new HttpRequestMessage(HttpMethod.Put, $"/sql-products/{id}")
             {
                 Content = new StringContent("\"Stale HTTP\"", System.Text.Encoding.UTF8, "application/json")
             };
             staleHttp.Headers.TryAddWithoutValidation("If-Match", httpTag);
             Assert.Equal(System.Net.HttpStatusCode.PreconditionFailed, (await client.SendAsync(staleHttp)).StatusCode);
+
+            var postUrl = $"/sql-products/{id}/refresh";
+            Assert.Equal((System.Net.HttpStatusCode)428,
+                (await client.PostAsync(postUrl, new StringContent("\"Missing\"", System.Text.Encoding.UTF8, "application/json"))).StatusCode);
+            var currentTag = nextGet.Headers.ETag!.ToString();
+            var refresh = new HttpRequestMessage(HttpMethod.Post, postUrl)
+            {
+                Content = new StringContent("\"Refreshed\"", System.Text.Encoding.UTF8, "application/json")
+            };
+            refresh.Headers.TryAddWithoutValidation("If-Match", currentTag);
+            var refreshed = await client.SendAsync(refresh);
+            Assert.Equal(System.Net.HttpStatusCode.OK, refreshed.StatusCode);
+            Assert.NotEqual(currentTag, refreshed.Headers.ETag?.ToString());
+            Assert.Equal(refreshed.Headers.ETag?.ToString(), ETag.FromToken(await verification.Products
+                .Where(product => product.Id == id).Select(product => EF.Property<byte[]>(product, "RowVersion")).SingleAsync()).ToString());
+            Assert.Equal(refreshed.Headers.ETag?.ToString(),
+                (await client.GetAsync($"/sql-products/{id}")).Headers.ETag?.ToString());
+            var staleRefresh = new HttpRequestMessage(HttpMethod.Post, postUrl)
+            {
+                Content = new StringContent("\"Stale\"", System.Text.Encoding.UTF8, "application/json")
+            };
+            staleRefresh.Headers.TryAddWithoutValidation("If-Match", currentTag);
+            Assert.Equal(System.Net.HttpStatusCode.PreconditionFailed, (await client.SendAsync(staleRefresh)).StatusCode);
         }
         finally
         {
@@ -258,6 +292,17 @@ public sealed class SqlProductsController(SqlServerTests.TestContext db, IETagAs
         product.Name = input.Name;
         await db.SaveChangesAsync();
         return NoContent();
+    }
+
+    [HttpPost("{id:guid}/refresh")]
+    [ConcurrencyETag(typeof(SqlServerTests.Product))]
+    public async Task<IActionResult> Refresh(Guid id, [FromBody] string name)
+    {
+        var product = await db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        product.Name = name;
+        await db.SaveChangesAsync();
+        return Ok();
     }
 
     [HttpPut("{id:guid}")]

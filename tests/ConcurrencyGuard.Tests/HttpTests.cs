@@ -51,13 +51,23 @@ public sealed class HttpTests
         update.Headers.TryAddWithoutValidation("If-Match", tag);
         var saved = await fixture.Client.SendAsync(update);
         Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
-        Assert.False(saved.Headers.Contains("ETag"));
+        var refreshedTag = saved.Headers.ETag?.ToString();
+        Assert.NotNull(refreshedTag);
+        Assert.NotEqual(tag, refreshedTag);
 
         var stale = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}") { Content = JsonContent("Stale") };
         stale.Headers.TryAddWithoutValidation("If-Match", tag);
-        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
+        var rejected = await fixture.Client.SendAsync(stale);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, rejected.StatusCode);
+        Assert.Null(rejected.Headers.ETag);
         var refreshed = await fixture.Client.GetAsync($"/products/{fixture.Id}");
-        Assert.NotEqual(tag, refreshed.Headers.ETag?.ToString());
+        Assert.Equal(refreshedTag, refreshed.Headers.ETag?.ToString());
+
+        var next = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}") { Content = JsonContent("Updated again") };
+        next.Headers.TryAddWithoutValidation("If-Match", refreshedTag);
+        var nextSaved = await fixture.Client.SendAsync(next);
+        Assert.Equal(HttpStatusCode.NoContent, nextSaved.StatusCode);
+        Assert.NotEqual(refreshedTag, nextSaved.Headers.ETag?.ToString());
     }
 
     [Fact]
@@ -83,7 +93,10 @@ public sealed class HttpTests
         Assert.NotNull(tag);
         var update = new HttpRequestMessage(HttpMethod.Put, $"/minimal/products/{fixture.Id}") { Content = JsonContent("Minimal") };
         update.Headers.TryAddWithoutValidation("If-Match", tag);
-        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(update)).StatusCode);
+        var saved = await fixture.Client.SendAsync(update);
+        Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
+        Assert.NotNull(saved.Headers.ETag);
+        Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
     }
 
     [Fact]
@@ -111,6 +124,99 @@ public sealed class HttpTests
     }
 
     [Fact]
+    public async Task Post_mutation_requires_if_match_while_creation_returns_etag()
+    {
+        await using var fixture = await Fixture.Create();
+        var url = $"/products/{fixture.Id}/post-mutation";
+        var tag = (await fixture.Client.GetAsync($"/products/{fixture.Id}")).Headers.ETag?.ToString();
+        Assert.NotNull(tag);
+
+        var missing = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Missing") };
+        Assert.Equal((HttpStatusCode)428, (await fixture.Client.SendAsync(missing)).StatusCode);
+
+        var malformed = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Malformed") };
+        malformed.Headers.TryAddWithoutValidation("If-Match", "bad-tag");
+        Assert.Equal(HttpStatusCode.BadRequest, (await fixture.Client.SendAsync(malformed)).StatusCode);
+
+        var update = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Updated") };
+        update.Headers.TryAddWithoutValidation("If-Match", tag);
+        var saved = await fixture.Client.SendAsync(update);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.NotNull(saved.Headers.ETag);
+        Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
+
+        var stale = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Stale") };
+        stale.Headers.TryAddWithoutValidation("If-Match", tag);
+        var rejected = await fixture.Client.SendAsync(stale);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, rejected.StatusCode);
+        Assert.Null(rejected.Headers.ETag);
+        Assert.Equal(saved.Headers.ETag?.ToString(),
+            (await fixture.Client.GetAsync($"/products/{fixture.Id}")).Headers.ETag?.ToString());
+    }
+    [Fact]
+    public async Task Minimal_api_post_mutation_requires_if_match_automatically()
+    {
+        await using var fixture = await Fixture.Create();
+        var url = $"/minimal/products/{fixture.Id}/post-mutation";
+        var tag = (await fixture.Client.GetAsync($"/minimal/products/{fixture.Id}")).Headers.ETag?.ToString();
+        Assert.NotNull(tag);
+
+        Assert.Equal((HttpStatusCode)428, (await fixture.Client.PostAsync(url, JsonContent("Missing"))).StatusCode);
+        var update = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Updated") };
+        update.Headers.TryAddWithoutValidation("If-Match", tag);
+        var saved = await fixture.Client.SendAsync(update);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.NotNull(saved.Headers.ETag);
+        Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
+
+        var stale = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Stale") };
+        stale.Headers.TryAddWithoutValidation("If-Match", tag);
+        var rejected = await fixture.Client.SendAsync(stale);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, rejected.StatusCode);
+        Assert.Null(rejected.Headers.ETag);
+        Assert.Equal(saved.Headers.ETag?.ToString(),
+            (await fixture.Client.GetAsync($"/minimal/products/{fixture.Id}")).Headers.ETag?.ToString());
+    }
+
+    [Fact]
+    public async Task Minimal_api_creation_returns_etag_and_rejects_if_match()
+    {
+        await using var fixture = await Fixture.Create();
+        var created = await fixture.Client.PostAsync("/minimal/products", JsonContent("Created"));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.NotNull(created.Headers.ETag);
+
+        var withMatch = new HttpRequestMessage(HttpMethod.Post, "/minimal/products") { Content = JsonContent("Rejected") };
+        withMatch.Headers.TryAddWithoutValidation("If-Match", created.Headers.ETag!.ToString());
+        var rejected = await fixture.Client.SendAsync(withMatch);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, rejected.StatusCode);
+        Assert.Null(rejected.Headers.ETag);
+    }
+
+    [Fact]
+    public async Task Action_failure_before_save_is_not_replaced_by_missing_if_match()
+    {
+        await using var fixture = await Fixture.Create();
+        var controller = await fixture.Client.PostAsync($"/products/{fixture.Id}/post-forbidden", JsonContent("Denied"));
+        Assert.Equal(HttpStatusCode.Forbidden, controller.StatusCode);
+        Assert.Null(controller.Headers.ETag);
+        var minimal = await fixture.Client.PostAsync($"/minimal/products/{fixture.Id}/post-forbidden", JsonContent("Denied"));
+        Assert.Equal(HttpStatusCode.Forbidden, minimal.StatusCode);
+        Assert.Null(minimal.Headers.ETag);
+    }
+
+    [Fact]
+    public async Task Successful_post_without_protected_save_fails_clearly()
+    {
+        await using var fixture = await Fixture.Create();
+        var controller = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Client.PostAsync($"/products/{fixture.Id}/post-no-save", JsonContent("No save")));
+        Assert.Contains("without saving exactly one protected resource", controller.Message);
+        var minimal = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Client.PostAsync($"/minimal/products/{fixture.Id}/post-no-save", JsonContent("No save")));
+        Assert.Contains("without saving exactly one protected resource", minimal.Message);
+    }
+    [Fact]
     public async Task Combined_attribute_generates_on_get_and_requires_on_put()
     {
         await using var fixture = await Fixture.Create();
@@ -125,15 +231,21 @@ public sealed class HttpTests
         update.Headers.TryAddWithoutValidation("If-Match", tag);
         var saved = await fixture.Client.SendAsync(update);
         Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
-        Assert.False(saved.Headers.Contains("ETag"));
+        Assert.NotNull(saved.Headers.ETag);
+        Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
         var stale = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}/combined") { Content = JsonContent("Stale") };
         stale.Headers.TryAddWithoutValidation("If-Match", tag);
         Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
-        Assert.NotEqual(tag, (await fixture.Client.GetAsync($"/products/{fixture.Id}/combined")).Headers.ETag?.ToString());
+        Assert.Equal(saved.Headers.ETag?.ToString(),
+            (await fixture.Client.GetAsync($"/products/{fixture.Id}/combined")).Headers.ETag?.ToString());
 
         var created = await fixture.Client.PostAsync("/products/combined", JsonContent("Created"));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         Assert.NotNull(created.Headers.ETag);
+
+        var createWithMatch = new HttpRequestMessage(HttpMethod.Post, "/products/combined") { Content = JsonContent("Rejected") };
+        createWithMatch.Headers.TryAddWithoutValidation("If-Match", "\"existing\"");
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(createWithMatch)).StatusCode);
     }
 
     [Fact]
@@ -188,9 +300,11 @@ public sealed class HttpTests
 
         var update = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}") { Content = JsonContent("Observed") };
         update.Headers.TryAddWithoutValidation("If-Match", tag);
-        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(update)).StatusCode);
+        var updated = await fixture.Client.SendAsync(update);
+        Assert.Equal(HttpStatusCode.NoContent, updated.StatusCode);
         var updateEvents = recorder.Drain();
-        Assert.Equal(["Request", "SavingAsync"], updateEvents.Select(item => item.Phase));
+        Assert.Equal(["Request", "SavingAsync", "Response"], updateEvents.Select(item => item.Phase));
+        Assert.Equal(updated.Headers.ETag?.ToString(), updateEvents[2].Tag);
         Assert.Single(updateEvents.Select(item => item.InstanceId).Distinct());
 
         var stale = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}") { Content = JsonContent("Stale") };
@@ -219,7 +333,7 @@ public sealed class HttpTests
         var minimalUpdate = new HttpRequestMessage(HttpMethod.Put, $"/minimal/products/{fixture.Id}") { Content = JsonContent("Minimal observer") };
         minimalUpdate.Headers.TryAddWithoutValidation("If-Match", minimalTag);
         Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(minimalUpdate)).StatusCode);
-        Assert.Equal(["Request", "SavingAsync"], recorder.Drain().Select(item => item.Phase));
+        Assert.Equal(["Request", "SavingAsync", "Response"], recorder.Drain().Select(item => item.Phase));
 
         var created = await fixture.Client.PostAsync("/products/combined", JsonContent("Observed create"));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
@@ -233,7 +347,7 @@ public sealed class HttpTests
         syncUpdate.Headers.TryAddWithoutValidation("If-Match", syncTag);
         Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(syncUpdate)).StatusCode);
         var syncEvents = recorder.Drain();
-        Assert.Equal(["Request", "Saving"], syncEvents.Select(item => item.Phase));
+        Assert.Equal(["Request", "Saving", "Response"], syncEvents.Select(item => item.Phase));
         Assert.Single(syncEvents.Select(item => item.InstanceId).Distinct());
         Assert.True(syncEvents[1].HasHttpPrecondition);
     }
@@ -396,6 +510,26 @@ public sealed class HttpTests
                             var product = await db.Products.FindAsync(id);
                             return product is null ? Results.NotFound() : Results.Ok();
                         }).WithConcurrencyETag<TestContext, Product>();
+                        endpoints.MapPost("/minimal/products/{id:guid}/post-mutation", async (Guid id, HttpRequest request, TestContext db) =>
+                        {
+                            var product = await db.Products.FindAsync(id);
+                            if (product is null) return Results.NotFound();
+                            product.Name = (await request.ReadFromJsonAsync<string>())!;
+                            product.Version = Guid.NewGuid().ToByteArray();
+                            await db.SaveChangesAsync();
+                            return Results.Ok(product);
+                        }).WithConcurrencyETag<TestContext, Product>();
+                        endpoints.MapPost("/minimal/products", async (HttpRequest request, TestContext db) =>
+                        {
+                            var product = new Product { Id = Guid.NewGuid(), Name = (await request.ReadFromJsonAsync<string>())!, Version = Guid.NewGuid().ToByteArray() };
+                            db.Products.Add(product);
+                            await db.SaveChangesAsync();
+                            return Results.Created($"/minimal/products/{product.Id}", product);
+                        }).WithConcurrencyETag<TestContext, Product>();
+                        endpoints.MapPost("/minimal/products/{id:guid}/post-forbidden", (Guid id) => DenyBeforeSave())
+                            .WithConcurrencyETag<TestContext, Product>();
+                        endpoints.MapPost("/minimal/products/{id:guid}/post-no-save", (Guid id) => Results.Ok())
+                            .WithConcurrencyETag<TestContext, Product>();
                         endpoints.MapPut("/minimal/products/{id:guid}", async (Guid id, HttpRequest request, TestContext db) =>
                         {
                             var product = await db.Products.FindAsync(id);
@@ -425,6 +559,8 @@ public sealed class HttpTests
             Server.Dispose();
             await Connection.DisposeAsync();
         }
+
+        private static IResult DenyBeforeSave() => throw new ConcurrencyPreconditionException(403, "Access denied before saving.");
     }
 
     public sealed class ObservationRecorder
@@ -508,6 +644,14 @@ public sealed class ResourcesController(HttpTests.TestContext db) : ControllerBa
 [Route("products")]
 public sealed class ProductsController(HttpTests.TestContext db, IETagAssociation associations) : ControllerBase
 {
+    [HttpPost("{id:guid}/post-forbidden")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    public IActionResult PostForbidden(Guid id) => throw new ConcurrencyPreconditionException(403, "Access denied before saving.");
+
+    [HttpPost("{id:guid}/post-no-save")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    public IActionResult PostNoSave(Guid id) => Ok();
+
     [HttpPut("{id:guid}/sync-observer")]
     [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
     public async Task<IActionResult> PutSyncObserver(Guid id, [FromBody] string name)
@@ -520,6 +664,17 @@ public sealed class ProductsController(HttpTests.TestContext db, IETagAssociatio
         return NoContent();
     }
 
+    [HttpPost("{id:guid}/post-mutation")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    public async Task<IActionResult> PostMutation(Guid id, [FromBody] string name)
+    {
+        var product = await db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        product.Name = name;
+        product.Version = Guid.NewGuid().ToByteArray();
+        await db.SaveChangesAsync();
+        return Ok(product);
+    }
     [HttpPost("combined")]
     [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
     public async Task<IActionResult> CreateCombined([FromBody] string name)

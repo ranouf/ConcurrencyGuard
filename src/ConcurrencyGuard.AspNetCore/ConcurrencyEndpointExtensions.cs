@@ -8,11 +8,13 @@ namespace ConcurrencyGuard.AspNetCore;
 /// <summary>Opt-in conditional request filter for Minimal API endpoints.</summary>
 public static class ConcurrencyEndpointExtensions
 {
-    /// <summary>Generates ETags on reads/creates and requires If-Match on updates/deletes.</summary>
-    public static RouteHandlerBuilder WithConcurrencyETag<TContext, TEntity>(this RouteHandlerBuilder endpoint, string routeKey = "id")
+    /// <summary>Generates ETags on reads, creates, and successful PUTs; requires If-Match on updates/deletes.</summary>
+    public static RouteHandlerBuilder WithConcurrencyETag<TContext, TEntity>(this RouteHandlerBuilder endpoint,
+        string routeKey = "id")
         where TContext : DbContext where TEntity : IConcurrencyEntity
     {
-        endpoint.WithMetadata(new ConcurrencyETagEndpointMetadata());
+        ArgumentException.ThrowIfNullOrEmpty(routeKey);
+        endpoint.WithMetadata(new ConcurrencyETagEndpointMetadata(routeKey));
         endpoint.AddEndpointFilter(async (invocation, next) =>
         {
             var http = invocation.HttpContext;
@@ -39,10 +41,23 @@ public static class ConcurrencyEndpointExtensions
                             routeKey, ConcurrencyConflictKind.PreconditionFailed);
                     return Results.Problem(statusCode: error.StatusCode, title: error.Message);
                 }
-                if (!precondition.Evaluated && mutationResult is not IStatusCodeHttpResult { StatusCode: 404 })
+                if (!precondition.Evaluated && mutationResult is not IStatusCodeHttpResult { StatusCode: < 200 or >= 300 })
                 {
-                    if (precondition.Tags is null) return Results.Problem(statusCode: 428, title: "An If-Match header is required.");
+                    if (precondition.PostAuto)
+                        throw new InvalidOperationException("The POST completed without saving exactly one protected resource.");
+                    if (precondition.Tags is null)
+                        return Results.Problem(statusCode: 428, title: "An If-Match header is required.");
                     throw new InvalidOperationException("The endpoint completed without evaluating its required If-Match precondition.");
+                }
+                if (ConcurrencyHttp.CanEmitTag(http) &&
+                    mutationResult is not IStatusCodeHttpResult { StatusCode: < 200 or >= 300 })
+                {
+                    var mutationTag = ConcurrencyHttp.ResourceTag(http.RequestServices.GetRequiredService<TContext>(), http,
+                        typeof(TEntity), routeKey);
+                    await ConcurrencyGuardObserverNotifications.ResponseAsync(observers, http, typeof(TContext),
+                        typeof(TEntity), routeKey,
+                        mutationResult is IStatusCodeHttpResult status ? status.StatusCode ?? 200 : 200, mutationTag);
+                    http.Response.Headers.ETag = mutationTag.ToString();
                 }
                 return mutationResult;
             }

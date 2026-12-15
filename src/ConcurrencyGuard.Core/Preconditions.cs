@@ -11,22 +11,26 @@ public interface IConcurrencyPreconditionAccessor
 public sealed class ConcurrencyPrecondition
 {
     /// <summary>Creates a precondition tied to an entity type and primary key.</summary>
-    public ConcurrencyPrecondition(Type contextType, Type entityType, string key, ETagSet? tags)
+    public ConcurrencyPrecondition(Type contextType, Type entityType, string? key, ETagSet? tags,
+        bool postAuto = false)
     {
         ContextType = contextType;
         EntityType = entityType;
         Key = key;
         Tags = tags;
+        PostAuto = postAuto;
     }
 
     /// <summary>The context that owns the resource.</summary>
     public Type ContextType { get; }
     /// <summary>The mapped entity type.</summary>
     public Type EntityType { get; }
-    /// <summary>The route primary key.</summary>
-    public string Key { get; }
+    /// <summary>The route primary key, or null for a creation POST.</summary>
+    public string? Key { get; }
     /// <summary>Client-supplied tags.</summary>
     public ETagSet? Tags { get; }
+    /// <summary>Whether a POST derives creation or mutation behavior from EF Core entity state.</summary>
+    public bool PostAuto { get; }
     /// <summary>Whether SaveChanges evaluated this precondition.</summary>
     public bool Evaluated { get; private set; }
     /// <summary>Whether a protected SaveChanges completed.</summary>

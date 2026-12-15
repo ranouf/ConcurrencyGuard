@@ -1,4 +1,5 @@
 using System.Reflection;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -31,7 +32,8 @@ internal sealed class ConcurrencyMvcFilter<TContext>(
         if (!ConcurrencyHttp.IsMutationMethod(context.HttpContext)) { await next(); return; }
         try
         {
-            var precondition = ConcurrencyHttp.Start<TContext>(context.HttpContext, state, attribute.EntityType, attribute.RouteKey);
+            var precondition = ConcurrencyHttp.Start<TContext>(context.HttpContext, state, attribute.EntityType,
+                attribute.RouteKey);
             var executed = await next();
             if (executed.Exception is DbUpdateConcurrencyException conflict && ConcurrencyHttp.IsTargetConflict(conflict, precondition))
             {
@@ -48,9 +50,11 @@ internal sealed class ConcurrencyMvcFilter<TContext>(
                 executed.ExceptionHandled = true;
                 executed.Result = ConcurrencyHttp.Problem(failure);
             }
-            else if (executed.Exception is null && executed.Result is not NotFoundResult and not NotFoundObjectResult && !precondition.Evaluated &&
-                     context.HttpContext.Response.StatusCode is >= 200 and < 300)
+            else if (executed.Exception is null && !precondition.Evaluated &&
+                     executed.Result is IStatusCodeActionResult { StatusCode: >= 200 and < 300 })
             {
+                if (precondition.PostAuto)
+                    throw new InvalidOperationException("The POST completed without saving exactly one protected resource.");
                 if (precondition.Tags is null)
                     executed.Result = ConcurrencyHttp.Problem(new ConcurrencyPreconditionException(428, "An If-Match header is required."));
                 else
@@ -78,7 +82,8 @@ internal sealed class ConcurrencyMvcFilter<TContext>(
         {
             var db = services.GetRequiredService<TContext>();
             var associations = services.GetRequiredService<IETagAssociation>();
-            var tag = context.Result is ObjectResult { Value: not null } body && associations.TryGet(body.Value, out var associated)
+            var tag = ConcurrencyHttp.IsReadMethod(context.HttpContext) &&
+                      context.Result is ObjectResult { Value: not null } body && associations.TryGet(body.Value, out var associated)
                 ? associated
                 : ConcurrencyHttp.ResourceTag(db, context.HttpContext, attribute.EntityType, attribute.RouteKey);
             var notModified = ConcurrencyHttp.IsReadMethod(context.HttpContext) && ConcurrencyHttp.NotModified(context.HttpContext, tag);
