@@ -4,6 +4,10 @@ The major number is changed manually, the minor number advances after each relea
 
 ## Unreleased
 
+Fix protected POSTs that update their route target and add another versioned entity in one atomic SaveChanges. The response ETag still belongs to the target.
+
+## 1.10.27
+
 Minor release for .NET 8 and .NET 10.
 
 - Protect annotated POST mutations automatically from EF Core's `Modified` or `Deleted` state; creation POSTs with `Added` need no `If-Match` and reject one if supplied.

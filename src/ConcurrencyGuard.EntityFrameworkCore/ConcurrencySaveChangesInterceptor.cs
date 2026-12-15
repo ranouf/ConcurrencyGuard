@@ -48,11 +48,12 @@ public sealed class ConcurrencySaveChangesInterceptor(
         var candidates = db.ChangeTracker.Entries()
             .Where(entry => entry.Entity is IConcurrencyEntity &&
                             (entry.State is EntityState.Modified or EntityState.Deleted ||
-                             (precondition.PostAuto && entry.State == EntityState.Added)))
+                             (precondition.PostAuto && entry.State == EntityState.Added &&
+                              precondition.EntityType.IsAssignableFrom(entry.Metadata.ClrType))))
             .ToArray();
         if (precondition.ContextType != db.GetType())
         {
-            if (candidates.Length > 0)
+            if (db.ChangeTracker.Entries().Any(IsProtectedChange))
                 throw new InvalidOperationException("The request modifies a protected entity in a different DbContext; explicit resource coordination is required.");
             return;
         }

@@ -178,6 +178,41 @@ public sealed class HttpTests
             (await fixture.Client.GetAsync($"/minimal/products/{fixture.Id}")).Headers.ETag?.ToString());
     }
 
+    [Theory]
+    [InlineData("/products")]
+    [InlineData("/minimal/products")]
+    public async Task Post_mutation_can_add_another_versioned_entity_in_the_same_save(string prefix)
+    {
+        await using var fixture = await Fixture.Create();
+        var resource = $"{prefix}/{fixture.Id}";
+        var url = $"{resource}/approve";
+        var originalTag = (await fixture.Client.GetAsync(resource)).Headers.ETag!.ToString();
+
+        var missing = await fixture.Client.PostAsync(url, JsonContent("Missing"));
+        Assert.Equal((HttpStatusCode)428, missing.StatusCode);
+        Assert.Null(missing.Headers.ETag);
+
+        var current = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Approved") };
+        current.Headers.TryAddWithoutValidation("If-Match", originalTag);
+        var saved = await fixture.Client.SendAsync(current);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var newTag = saved.Headers.ETag?.ToString();
+        Assert.NotNull(newTag);
+        Assert.NotEqual(originalTag, newTag);
+        Assert.Equal(newTag, (await fixture.Client.GetAsync(resource)).Headers.ETag?.ToString());
+
+        var stale = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Stale") };
+        stale.Headers.TryAddWithoutValidation("If-Match", originalTag);
+        var rejected = await fixture.Client.SendAsync(stale);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, rejected.StatusCode);
+        Assert.Null(rejected.Headers.ETag);
+
+        using var scope = fixture.Server.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestContext>();
+        Assert.Equal("Approved", (await db.Products.FindAsync(fixture.Id))!.Name);
+        Assert.Equal(1, await db.ApprovalAttempts.CountAsync(attempt => attempt.ProductId == fixture.Id));
+    }
+
     [Fact]
     public async Task Minimal_api_creation_returns_etag_and_rejects_if_match()
     {
@@ -425,6 +460,13 @@ public sealed class HttpTests
         public byte[] Version { get; set; } = [];
     }
 
+    public sealed class ApprovalAttempt : IConcurrencyEntity
+    {
+        public Guid Id { get; set; }
+        public Guid ProductId { get; set; }
+        public byte[] Version { get; set; } = [];
+    }
+
     public sealed record ProductDto(Guid Id, string Name);
 
     public abstract class BaseResource : IConcurrencyEntity
@@ -439,10 +481,12 @@ public sealed class HttpTests
     public sealed class TestContext(DbContextOptions<TestContext> options) : DbContext(options)
     {
         public DbSet<Product> Products => Set<Product>();
+        public DbSet<ApprovalAttempt> ApprovalAttempts => Set<ApprovalAttempt>();
         public DbSet<BaseResource> Resources => Set<BaseResource>();
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.Entity<Product>().Property(product => product.Version).IsConcurrencyToken();
+            modelBuilder.Entity<ApprovalAttempt>().Property(attempt => attempt.Version).IsConcurrencyToken();
             modelBuilder.Entity<BaseResource>().Property(resource => resource.Version).IsConcurrencyToken();
             modelBuilder.Entity<DerivedResource>();
         }
@@ -518,6 +562,17 @@ public sealed class HttpTests
                             product.Version = Guid.NewGuid().ToByteArray();
                             await db.SaveChangesAsync();
                             return Results.Ok(product);
+                        }).WithConcurrencyETag<TestContext, Product>();
+                        endpoints.MapPost("/minimal/products/{id:guid}/approve", async (Guid id, HttpRequest request, TestContext db) =>
+                        {
+                            var product = await db.Products.FindAsync(id);
+                            if (product is null) return Results.NotFound();
+                            product.Name = (await request.ReadFromJsonAsync<string>())!;
+                            product.Version = Guid.NewGuid().ToByteArray();
+                            db.ApprovalAttempts.Add(new ApprovalAttempt
+                            { Id = Guid.NewGuid(), ProductId = id, Version = Guid.NewGuid().ToByteArray() });
+                            await db.SaveChangesAsync();
+                            return Results.Ok();
                         }).WithConcurrencyETag<TestContext, Product>();
                         endpoints.MapPost("/minimal/products", async (HttpRequest request, TestContext db) =>
                         {
@@ -674,6 +729,20 @@ public sealed class ProductsController(HttpTests.TestContext db, IETagAssociatio
         product.Version = Guid.NewGuid().ToByteArray();
         await db.SaveChangesAsync();
         return Ok(product);
+    }
+
+    [HttpPost("{id:guid}/approve")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
+    public async Task<IActionResult> Approve(Guid id, [FromBody] string name)
+    {
+        var product = await db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        product.Name = name;
+        product.Version = Guid.NewGuid().ToByteArray();
+        db.ApprovalAttempts.Add(new HttpTests.ApprovalAttempt
+        { Id = Guid.NewGuid(), ProductId = id, Version = Guid.NewGuid().ToByteArray() });
+        await db.SaveChangesAsync();
+        return Ok();
     }
     [HttpPost("combined")]
     [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
