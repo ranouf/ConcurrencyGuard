@@ -59,6 +59,7 @@ public sealed class OpenApiTests
         Assert.True(get.GetProperty("responses").TryGetProperty("304", out _));
         Assert.Contains(put.GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-Match" && parameter.GetProperty("required").GetBoolean());
         Assert.True(put.GetProperty("responses").TryGetProperty("412", out _));
+        Assert.True(put.GetProperty("responses").GetProperty("204").GetProperty("headers").TryGetProperty("ETag", out _));
         Assert.True(put.GetProperty("responses").TryGetProperty("428", out _));
         Assert.True(put.GetProperty("responses").GetProperty("412").GetProperty("content").TryGetProperty("application/problem+json", out _));
         var controllerGet = paths.GetProperty("/products/{id}").GetProperty("get");
@@ -75,6 +76,7 @@ public sealed class OpenApiTests
         var conditionalCreate = paths.GetProperty("/sample-external-handle").GetProperty("put");
         Assert.Contains(conditionalCreate.GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-Match");
         Assert.Contains(conditionalCreate.GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-None-Match");
+        Assert.True(conditionalCreate.GetProperty("responses").GetProperty("201").GetProperty("headers").TryGetProperty("ETag", out _));
         var unrelated = paths.GetProperty("/unrelated").GetProperty("get");
         Assert.False(unrelated.TryGetProperty("parameters", out var unrelatedParameters) &&
                      unrelatedParameters.EnumerateArray().Any(parameter => parameter.GetProperty("name").GetString() is "If-Match" or "If-None-Match"));
@@ -87,6 +89,7 @@ public sealed class OpenApiTests
         Assert.Contains("304", get.Responses.Keys);
         Assert.Contains(put.Parameters, parameter => parameter.Name == "If-Match" && parameter.Required);
         Assert.Contains("412", put.Responses.Keys);
+        Assert.Contains("ETag", put.Responses["204"].Headers.Keys);
         Assert.Contains("428", put.Responses.Keys);
         Assert.Contains("application/problem+json", put.Responses["412"].Content.Keys);
         Assert.Contains(swagger.Paths["/products/{id}"].Operations[OperationType.Get].Parameters, parameter => parameter.Name == "If-None-Match");
@@ -99,6 +102,7 @@ public sealed class OpenApiTests
         var conditionalCreate = swagger.Paths["/sample-external-handle"].Operations[OperationType.Put];
         Assert.Contains(conditionalCreate.Parameters, parameter => parameter.Name == "If-Match");
         Assert.Contains(conditionalCreate.Parameters, parameter => parameter.Name == "If-None-Match");
+        Assert.Contains("ETag", conditionalCreate.Responses["201"].Headers.Keys);
         Assert.DoesNotContain(swagger.Paths["/unrelated"].Operations[OperationType.Get].Parameters,
             parameter => parameter.Name is "If-Match" or "If-None-Match");
 #endif

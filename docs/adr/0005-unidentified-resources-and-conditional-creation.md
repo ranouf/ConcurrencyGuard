@@ -12,7 +12,7 @@ Endpoints explicitly set `RouteKey = ""` or `routeKey: ""`. They must track exac
 
 An endpoint that may insert opts into `AllowCreateIfAbsent = true` or `allowCreateIfAbsent: true`. The client supplies `If-None-Match: *` for creation and `If-Match` for update. The SaveChanges interceptor evaluates the former against an Added entity and the latter against a Modified or Deleted entity. The wrong operation returns 412. Missing and malformed preconditions return 428 and 400. A database unique constraint on the resource's logical identity is required for the concurrent insertion race. The application maps violation of that specific constraint to 412; other uniqueness conflicts retain their own meaning. The library does not classify provider-specific exceptions.
 
-Successful PUT does not automatically emit an ETag. A dedicated GET can return the current token. Its ETag must represent the selected resource, not unrelated fields in a broader profile response.
+Successful PUT emits the refreshed ETag after creation or update. A dedicated GET can still return the current resource representation and its token. Its ETag must represent the selected resource, not unrelated fields in a broader profile response.
 
 ## Limits and verification
 

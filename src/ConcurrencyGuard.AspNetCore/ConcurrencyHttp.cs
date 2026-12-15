@@ -99,7 +99,8 @@ internal static class ConcurrencyHttp
         HttpMethods.IsDelete(http.Request.Method) ||
         (requireIfMatchOnPost && HttpMethods.IsPost(http.Request.Method));
 
-    public static bool CanEmitTag(HttpContext http) => IsReadMethod(http) || HttpMethods.IsPost(http.Request.Method);
+    public static bool CanEmitTag(HttpContext http) => IsReadMethod(http) ||
+        HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method);
 
     public static bool NotModified(HttpContext http, ETag current)
     {

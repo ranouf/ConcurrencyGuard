@@ -1,4 +1,5 @@
 using System.Reflection;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -83,7 +84,8 @@ internal sealed class ConcurrencyMvcFilter<TContext>(
         {
             var db = services.GetRequiredService<TContext>();
             var associations = services.GetRequiredService<IETagAssociation>();
-            var tag = context.Result is ObjectResult { Value: not null } body && associations.TryGet(body.Value, out var associated)
+            var tag = !HttpMethods.IsPut(context.HttpContext.Request.Method) &&
+                      context.Result is ObjectResult { Value: not null } body && associations.TryGet(body.Value, out var associated)
                 ? associated
                 : ConcurrencyHttp.ResourceTag(db, context.HttpContext, attribute.EntityType, attribute.RouteKey);
             var notModified = ConcurrencyHttp.IsReadMethod(context.HttpContext) && ConcurrencyHttp.NotModified(context.HttpContext, tag);
