@@ -10,16 +10,16 @@ public static class ConcurrencyEndpointExtensions
 {
     /// <summary>Generates ETags on reads, creates, and successful PUTs; requires If-Match on updates/deletes.</summary>
     public static RouteHandlerBuilder WithConcurrencyETag<TContext, TEntity>(this RouteHandlerBuilder endpoint,
-        string routeKey = "id", bool requireIfMatchOnPost = false, bool allowCreateIfAbsent = false)
+        string routeKey = "id", bool allowCreateIfAbsent = false)
         where TContext : DbContext where TEntity : IConcurrencyEntity
     {
-        endpoint.WithMetadata(new ConcurrencyETagEndpointMetadata(requireIfMatchOnPost, allowCreateIfAbsent));
+        endpoint.WithMetadata(new ConcurrencyETagEndpointMetadata(allowCreateIfAbsent));
         endpoint.AddEndpointFilter(async (invocation, next) =>
         {
             var http = invocation.HttpContext;
             var observers = http.RequestServices.GetRequiredService<IConcurrencyGuardInterceptorDispatcher>();
             await ConcurrencyGuardObserverNotifications.RequestAsync(observers, http, typeof(TContext), typeof(TEntity), routeKey);
-            if (ConcurrencyHttp.IsMutationMethod(http, requireIfMatchOnPost))
+            if (ConcurrencyHttp.IsMutationMethod(http))
             {
                 var state = http.RequestServices.GetRequiredService<ConcurrencyRequestState>();
                 ConcurrencyPrecondition precondition;
@@ -48,6 +48,8 @@ public static class ConcurrencyEndpointExtensions
                             .Any(entry => typeof(TEntity).IsAssignableFrom(entry.Metadata.ClrType) &&
                                           entry.State != EntityState.Detached))
                         return Results.Problem(statusCode: 412, title: "The resource already exists.");
+                    if (precondition.PostAuto && precondition.Tags is null)
+                        throw new InvalidOperationException("The POST completed without saving a protected resource.");
                     throw new InvalidOperationException("The endpoint completed without evaluating its required If-Match precondition.");
                 }
                 if (ConcurrencyHttp.CanEmitTag(http) &&

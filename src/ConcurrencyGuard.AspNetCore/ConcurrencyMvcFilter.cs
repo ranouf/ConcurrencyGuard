@@ -29,7 +29,7 @@ internal sealed class ConcurrencyMvcFilter<TContext>(
         if (!AppliesToThisContext(attribute.ContextType)) { await next(); return; }
         await ConcurrencyGuardObserverNotifications.RequestAsync(observers, context.HttpContext,
             typeof(TContext), attribute.EntityType, attribute.RouteKey);
-        if (!ConcurrencyHttp.IsMutationMethod(context.HttpContext, attribute.RequireIfMatchOnPost)) { await next(); return; }
+        if (!ConcurrencyHttp.IsMutationMethod(context.HttpContext)) { await next(); return; }
         try
         {
             var precondition = ConcurrencyHttp.Start<TContext>(context.HttpContext, state, attribute.EntityType,
@@ -59,6 +59,8 @@ internal sealed class ConcurrencyMvcFilter<TContext>(
                              .Any(entry => attribute.EntityType.IsAssignableFrom(entry.Metadata.ClrType) &&
                                            entry.State != EntityState.Detached))
                     executed.Result = ConcurrencyHttp.Problem(new ConcurrencyPreconditionException(412, "The resource already exists."));
+                else if (precondition.PostAuto && precondition.Tags is null)
+                    throw new InvalidOperationException("The POST completed without saving a protected resource.");
                 else
                     throw new InvalidOperationException("The endpoint completed without evaluating its required If-Match precondition.");
             }

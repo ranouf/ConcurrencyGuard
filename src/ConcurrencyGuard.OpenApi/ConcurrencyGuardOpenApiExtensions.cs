@@ -24,18 +24,19 @@ public static class ConcurrencyGuardOpenApiExtensions
             var metadata = context.Description.ActionDescriptor.EndpointMetadata;
             var method = context.Description.HttpMethod ?? string.Empty;
             var read = HttpMethods.IsGet(method) || HttpMethods.IsHead(method);
+            var post = HttpMethods.IsPost(method);
             var generates = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
-                            (read || HttpMethods.IsPost(method) || HttpMethods.IsPut(method));
+                            (read || post || HttpMethods.IsPut(method));
             var requires = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
-                           (HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method) ||
-                            (HttpMethods.IsPost(method) && metadata.OfType<IConcurrencyPostMutationMetadata>().Any(item => item.RequireIfMatchOnPost)));
+                           (HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method) || post);
             var creates = HttpMethods.IsPut(method) && metadata.OfType<IConcurrencyCreationMetadata>().Any(item => item.AllowCreateIfAbsent);
             if (!generates && !requires) return;
             operation.Responses ??= new OpenApiResponses();
             if (generates)
             {
                 if (read) AddHeaderParameter(operation, "If-None-Match", false);
-                AddResponseHeader(operation, HttpMethods.IsPost(method) && !requires ? "201" : "200", "ETag");
+                AddResponseHeader(operation, post ? "201" : "200", "ETag");
+                if (post) AddResponseHeader(operation, "200", "ETag");
                 if (HttpMethods.IsPut(method))
                 {
                     AddResponseHeader(operation, "204", "ETag");
@@ -45,7 +46,8 @@ public static class ConcurrencyGuardOpenApiExtensions
             }
             if (requires)
             {
-                AddHeaderParameter(operation, "If-Match", !creates);
+                AddHeaderParameter(operation, "If-Match", !creates && !post,
+                    post ? "Required when POST modifies an existing resource; omit for creation" : null);
                 if (creates) AddHeaderParameter(operation, "If-None-Match", false, "Send * to create only when absent; otherwise send If-Match for updates");
                 var problemSchema = await context.GetOrCreateSchemaAsync(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails), null, cancellationToken);
                 foreach (var (status, description) in new[] { ("400", "Malformed conditional header"), ("412", "Precondition Failed"), ("428", "Precondition Required") })
@@ -101,21 +103,22 @@ public static class ConcurrencyGuardOpenApiExtensions
             var metadata = context.ApiDescription.ActionDescriptor.EndpointMetadata;
             var method = context.ApiDescription.HttpMethod ?? string.Empty;
             var read = HttpMethods.IsGet(method) || HttpMethods.IsHead(method);
+            var post = HttpMethods.IsPost(method);
             var generates = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
-                            (read || HttpMethods.IsPost(method) || HttpMethods.IsPut(method));
+                            (read || post || HttpMethods.IsPut(method));
             var requires = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
-                           (HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method) ||
-                            (HttpMethods.IsPost(method) && metadata.OfType<IConcurrencyPostMutationMetadata>().Any(item => item.RequireIfMatchOnPost)));
+                           (HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method) || post);
             var creates = HttpMethods.IsPut(method) && metadata.OfType<IConcurrencyCreationMetadata>().Any(item => item.AllowCreateIfAbsent);
             if (!generates && !requires) return;
             if (generates)
             {
                 if (read) AddHeaderParameter(operation, "If-None-Match", false);
-                var status = HttpMethods.IsPost(method) && !requires ? "201" : "200";
+                var status = post ? "201" : "200";
                 if (!operation.Responses.TryGetValue(status, out var response))
                     operation.Responses[status] = response = new OpenApiResponse { Description = status == "201" ? "Created" : "OK" };
                 response.Headers ??= new Dictionary<string, OpenApiHeader>();
                 response.Headers["ETag"] = new OpenApiHeader { Schema = new OpenApiSchema { Type = "string" } };
+                if (post) AddResponseHeader(operation, "200");
                 if (HttpMethods.IsPut(method))
                 {
                     AddResponseHeader(operation, "204");
@@ -125,7 +128,8 @@ public static class ConcurrencyGuardOpenApiExtensions
             }
             if (requires)
             {
-                AddHeaderParameter(operation, "If-Match", !creates);
+                AddHeaderParameter(operation, "If-Match", !creates && !post,
+                    post ? "Required when POST modifies an existing resource; omit for creation" : null);
                 if (creates) AddHeaderParameter(operation, "If-None-Match", false, "Send * to create only when absent; otherwise send If-Match for updates");
                 var schema = context.SchemaGenerator.GenerateSchema(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails), context.SchemaRepository);
                 foreach (var (status, description) in new[] { ("400", "Malformed conditional header"), ("412", "Precondition Failed"), ("428", "Precondition Required") })
@@ -159,7 +163,7 @@ public static class ConcurrencyGuardOpenApiExtensions
             if (!operation.Responses.TryGetValue(status, out var response))
                 operation.Responses[status] = response = new OpenApiResponse
                 {
-                    Description = status == "201" ? "Created" : "No Content"
+                    Description = status switch { "201" => "Created", "204" => "No Content", _ => "OK" }
                 };
             response.Headers ??= new Dictionary<string, OpenApiHeader>();
             response.Headers["ETag"] = new OpenApiHeader { Schema = new OpenApiSchema { Type = "string" } };
