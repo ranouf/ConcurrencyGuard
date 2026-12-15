@@ -111,6 +111,31 @@ public sealed class HttpTests
     }
 
     [Fact]
+    public async Task Opted_in_post_requires_if_match_without_changing_create_posts()
+    {
+        await using var fixture = await Fixture.Create();
+        var url = $"/products/{fixture.Id}/post-mutation";
+        var tag = (await fixture.Client.GetAsync($"/products/{fixture.Id}")).Headers.ETag?.ToString();
+        Assert.NotNull(tag);
+
+        var missing = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Missing") };
+        Assert.Equal((HttpStatusCode)428, (await fixture.Client.SendAsync(missing)).StatusCode);
+
+        var malformed = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Malformed") };
+        malformed.Headers.TryAddWithoutValidation("If-Match", "bad-tag");
+        Assert.Equal(HttpStatusCode.BadRequest, (await fixture.Client.SendAsync(malformed)).StatusCode);
+
+        var update = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Updated") };
+        update.Headers.TryAddWithoutValidation("If-Match", tag);
+        var saved = await fixture.Client.SendAsync(update);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
+
+        var stale = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Stale") };
+        stale.Headers.TryAddWithoutValidation("If-Match", tag);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
+    }
+    [Fact]
     public async Task Combined_attribute_generates_on_get_and_requires_on_put()
     {
         await using var fixture = await Fixture.Create();
@@ -520,6 +545,17 @@ public sealed class ProductsController(HttpTests.TestContext db, IETagAssociatio
         return NoContent();
     }
 
+    [HttpPost("{id:guid}/post-mutation")]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext), RequireIfMatchOnPost = true)]
+    public async Task<IActionResult> PostMutation(Guid id, [FromBody] string name)
+    {
+        var product = await db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        product.Name = name;
+        product.Version = Guid.NewGuid().ToByteArray();
+        await db.SaveChangesAsync();
+        return Ok(product);
+    }
     [HttpPost("combined")]
     [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
     public async Task<IActionResult> CreateCombined([FromBody] string name)
