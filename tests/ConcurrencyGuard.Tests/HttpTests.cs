@@ -535,7 +535,7 @@ public sealed class HttpTests
                             product.Version = Guid.NewGuid().ToByteArray();
                             await db.SaveChangesAsync();
                             return Results.Ok(product);
-                        }).WithConcurrencyETag<TestContext, Product>(requireIfMatchOnPost: true);                        endpoints.MapPut("/minimal/products/{id:guid}", async (Guid id, HttpRequest request, TestContext db) =>
+                        }).WithConcurrencyETag<TestContext, Product>(requireIfMatchOnPost: true); endpoints.MapPut("/minimal/products/{id:guid}", async (Guid id, HttpRequest request, TestContext db) =>
                         {
                             var product = await db.Products.FindAsync(id);
                             if (product is null) return Results.NotFound();
@@ -664,7 +664,7 @@ public sealed class SampleExternalHandleController(HttpTests.TestContext db) : C
         if (row is null)
         {
             db.SampleExternalHandles.Add(new HttpTests.SampleExternalHandle
-                { Id = 1, Handle = handle, Version = Guid.NewGuid().ToByteArray() });
+            { Id = 1, Handle = handle, Version = Guid.NewGuid().ToByteArray() });
             await db.SaveChangesAsync();
             return StatusCode(201);
         }
