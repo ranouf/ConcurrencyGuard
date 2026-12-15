@@ -175,6 +175,27 @@ public sealed class SqlServerTests
             };
             staleRefresh.Headers.TryAddWithoutValidation("If-Match", currentTag);
             Assert.Equal(System.Net.HttpStatusCode.PreconditionFailed, (await client.SendAsync(staleRefresh)).StatusCode);
+
+            var approveUrl = $"/sql-products/{id}/approve";
+            var approved = new HttpRequestMessage(HttpMethod.Post, approveUrl)
+            {
+                Content = new StringContent("\"Approved\"", System.Text.Encoding.UTF8, "application/json")
+            };
+            approved.Headers.TryAddWithoutValidation("If-Match", refreshed.Headers.ETag!.ToString());
+            var approval = await client.SendAsync(approved);
+            Assert.Equal(System.Net.HttpStatusCode.OK, approval.StatusCode);
+            Assert.Equal(approval.Headers.ETag?.ToString(), ETag.FromToken(await verification.Products
+                .Where(product => product.Id == id).Select(product => EF.Property<byte[]>(product, "RowVersion")).SingleAsync()).ToString());
+            Assert.Equal(approval.Headers.ETag?.ToString(),
+                (await client.GetAsync($"/sql-products/{id}")).Headers.ETag?.ToString());
+            Assert.Equal(1, await verification.ApprovalAttempts.CountAsync(attempt => attempt.ProductId == id));
+            var staleApproval = new HttpRequestMessage(HttpMethod.Post, approveUrl)
+            {
+                Content = new StringContent("\"Stale approval\"", System.Text.Encoding.UTF8, "application/json")
+            };
+            staleApproval.Headers.TryAddWithoutValidation("If-Match", refreshed.Headers.ETag!.ToString());
+            Assert.Equal(System.Net.HttpStatusCode.PreconditionFailed, (await client.SendAsync(staleApproval)).StatusCode);
+            Assert.Equal(1, await verification.ApprovalAttempts.CountAsync(attempt => attempt.ProductId == id));
         }
         finally
         {
@@ -195,9 +216,16 @@ public sealed class SqlServerTests
         public byte[] RowVersion { get; set; } = [];
     }
 
+    public sealed class ApprovalAttempt : IConcurrencyEntity
+    {
+        public Guid Id { get; set; }
+        public Guid ProductId { get; set; }
+    }
+
     public sealed class TestContext(DbContextOptions<TestContext> options) : DbContext(options)
     {
         public DbSet<Product> Products => Set<Product>();
+        public DbSet<ApprovalAttempt> ApprovalAttempts => Set<ApprovalAttempt>();
         public DbSet<ClrProduct> ClrProducts => Set<ClrProduct>();
         protected override void OnModelCreating(ModelBuilder modelBuilder) =>
             modelBuilder.Entity<ClrProduct>().Property(entity => entity.RowVersion).IsRowVersion();
@@ -226,6 +254,18 @@ public sealed class SqlServerTests
 [Route("sql-products")]
 public sealed class SqlProductsController(SqlServerTests.TestContext db, IETagAssociation associations) : ControllerBase
 {
+
+    [HttpPost("{id:guid}/approve")]
+    [ConcurrencyETag(typeof(SqlServerTests.Product))]
+    public async Task<IActionResult> Approve(Guid id, [FromBody] string name)
+    {
+        var product = await db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        product.Name = name;
+        db.ApprovalAttempts.Add(new SqlServerTests.ApprovalAttempt { Id = Guid.NewGuid(), ProductId = id });
+        await db.SaveChangesAsync();
+        return Ok();
+    }
 
     [HttpPost]
     [ConcurrencyETag(typeof(SqlServerTests.Product))]
