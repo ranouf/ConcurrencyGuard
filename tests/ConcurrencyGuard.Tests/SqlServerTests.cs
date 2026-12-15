@@ -146,6 +146,27 @@ public sealed class SqlServerTests
             };
             staleHttp.Headers.TryAddWithoutValidation("If-Match", httpTag);
             Assert.Equal(System.Net.HttpStatusCode.PreconditionFailed, (await client.SendAsync(staleHttp)).StatusCode);
+
+            var postUrl = $"/sql-products/{id}/refresh";
+            Assert.Equal((System.Net.HttpStatusCode)428,
+                (await client.PostAsync(postUrl, new StringContent("\"Missing\"", System.Text.Encoding.UTF8, "application/json"))).StatusCode);
+            var currentTag = nextGet.Headers.ETag!.ToString();
+            var refresh = new HttpRequestMessage(HttpMethod.Post, postUrl)
+            {
+                Content = new StringContent("\"Refreshed\"", System.Text.Encoding.UTF8, "application/json")
+            };
+            refresh.Headers.TryAddWithoutValidation("If-Match", currentTag);
+            var refreshed = await client.SendAsync(refresh);
+            Assert.Equal(System.Net.HttpStatusCode.OK, refreshed.StatusCode);
+            Assert.NotEqual(currentTag, refreshed.Headers.ETag?.ToString());
+            Assert.Equal(refreshed.Headers.ETag?.ToString(),
+                (await client.GetAsync($"/sql-products/{id}")).Headers.ETag?.ToString());
+            var staleRefresh = new HttpRequestMessage(HttpMethod.Post, postUrl)
+            {
+                Content = new StringContent("\"Stale\"", System.Text.Encoding.UTF8, "application/json")
+            };
+            staleRefresh.Headers.TryAddWithoutValidation("If-Match", currentTag);
+            Assert.Equal(System.Net.HttpStatusCode.PreconditionFailed, (await client.SendAsync(staleRefresh)).StatusCode);
         }
         finally
         {
@@ -263,6 +284,17 @@ public sealed class SqlProductsController(SqlServerTests.TestContext db, IETagAs
         product.Name = input.Name;
         await db.SaveChangesAsync();
         return NoContent();
+    }
+
+    [HttpPost("{id:guid}/refresh")]
+    [ConcurrencyETag(typeof(SqlServerTests.Product))]
+    public async Task<IActionResult> Refresh(Guid id, [FromBody] string name)
+    {
+        var product = await db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        product.Name = name;
+        await db.SaveChangesAsync();
+        return Ok();
     }
 
     [HttpPut("{id:guid}")]

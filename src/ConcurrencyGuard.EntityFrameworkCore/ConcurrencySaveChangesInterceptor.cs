@@ -48,7 +48,7 @@ public sealed class ConcurrencySaveChangesInterceptor(
         var candidates = db.ChangeTracker.Entries()
             .Where(entry => entry.Entity is IConcurrencyEntity &&
                             (entry.State is EntityState.Modified or EntityState.Deleted ||
-                             (precondition.AllowCreateIfAbsent && entry.State == EntityState.Added)))
+                             ((precondition.AllowCreateIfAbsent || precondition.PostAuto) && entry.State == EntityState.Added)))
             .ToArray();
         if (precondition.ContextType != db.GetType())
         {
@@ -73,6 +73,14 @@ public sealed class ConcurrencySaveChangesInterceptor(
             precondition.MarkEvaluated(target.Entity);
             if (target.State != EntityState.Added)
                 throw new ConcurrencyPreconditionException(412, "The resource already exists.");
+            return;
+        }
+
+        if (precondition.PostAuto && target.State == EntityState.Added)
+        {
+            precondition.MarkEvaluated(target.Entity);
+            if (precondition.Tags is not null)
+                throw new ConcurrencyPreconditionException(412, "If-Match cannot create a missing resource.");
             return;
         }
 

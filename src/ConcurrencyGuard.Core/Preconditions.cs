@@ -12,7 +12,7 @@ public sealed class ConcurrencyPrecondition
 {
     /// <summary>Creates a precondition tied to an entity type and primary key.</summary>
     public ConcurrencyPrecondition(Type contextType, Type entityType, string? key, ETagSet? tags,
-        bool createIfAbsent = false, bool allowCreateIfAbsent = false)
+        bool createIfAbsent = false, bool allowCreateIfAbsent = false, bool postAuto = false)
     {
         ContextType = contextType;
         EntityType = entityType;
@@ -20,6 +20,7 @@ public sealed class ConcurrencyPrecondition
         Tags = tags;
         CreateIfAbsent = createIfAbsent;
         AllowCreateIfAbsent = allowCreateIfAbsent;
+        PostAuto = postAuto;
     }
 
     /// <summary>The context that owns the resource.</summary>
@@ -34,6 +35,8 @@ public sealed class ConcurrencyPrecondition
     public bool CreateIfAbsent { get; }
     /// <summary>Whether an insert is a supported outcome for this endpoint.</summary>
     public bool AllowCreateIfAbsent { get; }
+    /// <summary>Whether a POST derives creation or mutation behavior from EF Core entity state.</summary>
+    public bool PostAuto { get; }
     /// <summary>Whether SaveChanges evaluated this precondition.</summary>
     public bool Evaluated { get; private set; }
     /// <summary>Whether a protected SaveChanges completed.</summary>

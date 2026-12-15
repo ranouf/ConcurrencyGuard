@@ -41,7 +41,7 @@ public async Task<IActionResult> Put(Guid id, ProductDto input)
 }
 ```
 
-The one attribute identifies the resource for both HTTP directions. GET/HEAD send its current token in the response `ETag`, independent of the action result value. PUT/PATCH/DELETE require the client's `If-Match`. POST can send the refreshed token for one tracked resource. Native ASP.NET Core result methods remain intact. The Minimal API equivalent is `.WithConcurrencyETag<TContext, TEntity>()` on each relevant endpoint.
+The one attribute identifies the resource for both HTTP directions. GET/HEAD send its current token in the response `ETag`, independent of the action result value. PUT/PATCH/DELETE require the client's `If-Match`. On POST, the SaveChanges interceptor uses EF Core state: `Added` permits creation without `If-Match`, while `Modified` or `Deleted` requires it. Successful POST responses send the refreshed token for one tracked resource. Native ASP.NET Core result methods remain intact. The Minimal API equivalent is `.WithConcurrencyETag<TContext, TEntity>()` on each relevant endpoint.
 
 ## Packages and boundaries
 

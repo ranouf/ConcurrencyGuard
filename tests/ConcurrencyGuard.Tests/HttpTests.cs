@@ -188,7 +188,7 @@ public sealed class HttpTests
     }
 
     [Fact]
-    public async Task Opted_in_post_requires_if_match_without_changing_create_posts()
+    public async Task Post_mutation_requires_if_match_while_creation_returns_etag()
     {
         await using var fixture = await Fixture.Create();
         var url = $"/products/{fixture.Id}/post-mutation";
@@ -214,7 +214,7 @@ public sealed class HttpTests
         Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
     }
     [Fact]
-    public async Task Minimal_api_can_opt_into_if_match_on_post()
+    public async Task Minimal_api_post_mutation_requires_if_match_automatically()
     {
         await using var fixture = await Fixture.Create();
         var url = $"/minimal/products/{fixture.Id}/post-mutation";
@@ -259,6 +259,10 @@ public sealed class HttpTests
         var created = await fixture.Client.PostAsync("/products/combined", JsonContent("Created"));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         Assert.NotNull(created.Headers.ETag);
+
+        var createWithMatch = new HttpRequestMessage(HttpMethod.Post, "/products/combined") { Content = JsonContent("Rejected") };
+        createWithMatch.Headers.TryAddWithoutValidation("If-Match", "\"existing\"");
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(createWithMatch)).StatusCode);
     }
 
     [Fact]
@@ -563,7 +567,7 @@ public sealed class HttpTests
                             product.Version = Guid.NewGuid().ToByteArray();
                             await db.SaveChangesAsync();
                             return Results.Ok(product);
-                        }).WithConcurrencyETag<TestContext, Product>(requireIfMatchOnPost: true); endpoints.MapPut("/minimal/products/{id:guid}", async (Guid id, HttpRequest request, TestContext db) =>
+                        }).WithConcurrencyETag<TestContext, Product>(); endpoints.MapPut("/minimal/products/{id:guid}", async (Guid id, HttpRequest request, TestContext db) =>
                         {
                             var product = await db.Products.FindAsync(id);
                             if (product is null) return Results.NotFound();
@@ -745,7 +749,7 @@ public sealed class ProductsController(HttpTests.TestContext db, IETagAssociatio
     }
 
     [HttpPost("{id:guid}/post-mutation")]
-    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext), RequireIfMatchOnPost = true)]
+    [ConcurrencyETag(typeof(HttpTests.Product), ContextType = typeof(HttpTests.TestContext))]
     public async Task<IActionResult> PostMutation(Guid id, [FromBody] string name)
     {
         var product = await db.Products.FindAsync(id);

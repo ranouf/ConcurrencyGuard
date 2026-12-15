@@ -14,8 +14,10 @@ internal static class ConcurrencyHttp
     {
         if (!typeof(IConcurrencyEntity).IsAssignableFrom(entityType))
             throw new InvalidOperationException($"{entityType.Name} does not implement IConcurrencyEntity.");
+        var postAuto = HttpMethods.IsPost(http.Request.Method);
+        allowCreateIfAbsent = allowCreateIfAbsent && HttpMethods.IsPut(http.Request.Method);
         var hasRouteKey = http.Request.RouteValues.TryGetValue(routeKey, out var value) && value is not null;
-        if (!hasRouteKey && !string.IsNullOrEmpty(routeKey))
+        if (!hasRouteKey && !string.IsNullOrEmpty(routeKey) && !postAuto)
             throw new InvalidOperationException($"Route parameter '{routeKey}' is required for concurrency protection.");
         var header = http.Request.Headers.IfMatch.ToString();
         var noneMatch = http.Request.Headers.IfNoneMatch.ToString();
@@ -39,7 +41,8 @@ internal static class ConcurrencyHttp
             catch (FormatException) { throw new ConcurrencyPreconditionException(400, "The If-Match header is malformed."); }
         }
         var precondition = new ConcurrencyPrecondition(typeof(TContext), entityType,
-            hasRouteKey ? Convert.ToString(value, CultureInfo.InvariantCulture) : null, tags, createIfAbsent, allowCreateIfAbsent);
+            hasRouteKey ? Convert.ToString(value, CultureInfo.InvariantCulture) : null, tags,
+            createIfAbsent, allowCreateIfAbsent, postAuto);
         state.Set(precondition);
         return precondition;
     }
@@ -94,10 +97,9 @@ internal static class ConcurrencyHttp
 
     public static bool IsReadMethod(HttpContext http) => HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method);
 
-    public static bool IsMutationMethod(HttpContext http, bool requireIfMatchOnPost = false) =>
+    public static bool IsMutationMethod(HttpContext http) =>
         HttpMethods.IsPut(http.Request.Method) || HttpMethods.IsPatch(http.Request.Method) ||
-        HttpMethods.IsDelete(http.Request.Method) ||
-        (requireIfMatchOnPost && HttpMethods.IsPost(http.Request.Method));
+        HttpMethods.IsDelete(http.Request.Method) || HttpMethods.IsPost(http.Request.Method);
 
     public static bool CanEmitTag(HttpContext http) => IsReadMethod(http) ||
         HttpMethods.IsPost(http.Request.Method) || HttpMethods.IsPut(http.Request.Method);
