@@ -77,9 +77,11 @@ public sealed class OpenApiTests
         var create = paths.GetProperty("/products/combined").GetProperty("post");
         Assert.False(create.TryGetProperty("parameters", out var createParameters) && createParameters.EnumerateArray().Any(parameter => parameter.GetProperty("name").GetString() == "If-Match"));
         Assert.True(create.GetProperty("responses").GetProperty("201").GetProperty("headers").TryGetProperty("ETag", out _));
+        Assert.False(create.GetProperty("responses").TryGetProperty("428", out _));
         var minimalCreate = paths.GetProperty("/guarded").GetProperty("post");
         Assert.False(minimalCreate.TryGetProperty("parameters", out var minimalCreateParameters) && minimalCreateParameters.EnumerateArray().Any(parameter => parameter.GetProperty("name").GetString() == "If-Match"));
         Assert.True(minimalCreate.GetProperty("responses").GetProperty("201").GetProperty("headers").TryGetProperty("ETag", out _));
+        Assert.False(minimalCreate.GetProperty("responses").TryGetProperty("428", out _));
         var unrelated = paths.GetProperty("/unrelated").GetProperty("get");
         Assert.False(unrelated.TryGetProperty("parameters", out var unrelatedParameters) &&
                      unrelatedParameters.EnumerateArray().Any(parameter => parameter.GetProperty("name").GetString() is "If-Match" or "If-None-Match"));
@@ -104,8 +106,10 @@ public sealed class OpenApiTests
         Assert.Contains(swagger.Paths["/products/{id}/post-mutation"].Operations[OperationType.Post].Parameters, parameter => parameter.Name == "If-Match" && parameter.Required);
         Assert.DoesNotContain(swagger.Paths["/products/combined"].Operations[OperationType.Post].Parameters, parameter => parameter.Name == "If-Match");
         Assert.Contains("ETag", swagger.Paths["/products/combined"].Operations[OperationType.Post].Responses["201"].Headers.Keys);
+        Assert.DoesNotContain("428", swagger.Paths["/products/combined"].Operations[OperationType.Post].Responses.Keys);
         Assert.DoesNotContain(swagger.Paths["/guarded"].Operations[OperationType.Post].Parameters, parameter => parameter.Name == "If-Match");
         Assert.Contains("ETag", swagger.Paths["/guarded"].Operations[OperationType.Post].Responses["201"].Headers.Keys);
+        Assert.DoesNotContain("428", swagger.Paths["/guarded"].Operations[OperationType.Post].Responses.Keys);
         Assert.DoesNotContain(swagger.Paths["/unrelated"].Operations[OperationType.Get].Parameters,
             parameter => parameter.Name is "If-Match" or "If-None-Match");
 #endif
