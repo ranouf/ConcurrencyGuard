@@ -118,41 +118,11 @@ public async Task<IActionResult> Put(Guid id, ProductDto input)
 
 On GET/HEAD, the attribute reads `Product`'s current token from the EF Core change tracker and adds `ETag` to the response. It works with `Ok(product)`, `Ok(dto)`, or `Ok()`; the DTO does not need a token property. A matching `If-None-Match` returns 304. Send the returned `ETag` unchanged as `If-Match` on PUT/PATCH/DELETE: missing returns 428, stale returns 412, and malformed returns 400. EF Core also checks the original token atomically in its SQL update. A successful PUT returns the refreshed database token in its `ETag` response header, including with `NoContent()`. The client can use that value as the next `If-Match` without another GET. GET remains available when the client needs the updated representation. PATCH and DELETE do not emit a new ETag automatically.
 
-For a POST annotated with `[ConcurrencyETag(typeof(Product))]`, ConcurrencyGuard uses EF Core's tracked entity state at SaveChanges. An `Added` entity needs no incoming `If-Match` and returns its database-generated ETag after creation. A `Modified` or `Deleted` entity requires `If-Match`; a missing header returns 428, a malformed header 400, and a stale token 412. A successful modification POST returns the refreshed ETag. Sending `If-Match` for an `Added` entity returns 412. The same behavior applies to `.WithConcurrencyETag<ApplicationDbContext, Product>()` in Minimal APIs. One protected entity and one protected SaveChanges are supported per request. Validation of a stale token occurs at SaveChanges; if a POST performs an external operation before saving, that operation can run before a 412 response. Applications can use an early check when this matters, while retaining the atomic SaveChanges check.
+For a POST annotated with `[ConcurrencyETag(typeof(Product))]`, ConcurrencyGuard uses EF Core's tracked entity state at SaveChanges. An `Added` entity needs no incoming `If-Match` and returns its database-generated ETag after creation. A `Modified` or `Deleted` entity requires `If-Match`; a missing header returns 428, a malformed header 400, and a stale token 412. A successful modification POST returns the refreshed ETag. Sending `If-Match` for an `Added` entity returns 412. The same behavior applies to `.WithConcurrencyETag<ApplicationDbContext, Product>()` in Minimal APIs. A protected POST must save exactly one protected entity in exactly one SaveChanges; otherwise it fails with a server error. Validation occurs at SaveChanges. An external call before that save can occur even if the precondition subsequently fails; arrange side effects accordingly while retaining the atomic database check.
 
 This is an intentional API choice for clients that need the next concurrency token without an extra read. RFC 9110 section 9.3.4 permits an `ETag` on a successful PUT only when the request representation was stored without transformation. Applications that transform PUT DTOs should account for this difference from strict HTTP semantics.
 
-The route parameter `id`, when present, must match the tracked entity's simple primary key. Otherwise, exactly one entity of the declared type must be tracked. Missing or ambiguous resources fail clearly; ConcurrencyGuard makes no hidden database query. Set `ContextType` on the attribute when more than one guarded DbContext is registered.
-
-### Resources without a route ID
-
-Set `RouteKey = ""` for a controller action or `routeKey: ""` for a Minimal API endpoint. The endpoint must load exactly one protected entity into its DbContext. ConcurrencyGuard matches that tracked entity by type and does not infer a resource from the response body. The application remains responsible for selecting the correct resource for the authenticated user. A GET that returns 404 has no ETag.
-
-For a collection replaced as a unit, use one persistent version row implementing `IConcurrencyEntity`. The GET must track that row and emit its ETag. Every mutation of the collection, including background work, must update the version row in the same database transaction as the collection rows. Keep the individual collection rows outside the protected marker when a single save modifies several of them. A calculated hash or a token read before a separate write does not provide atomic conflict detection.
-
-For a resource that may be created by PUT, opt in explicitly:
-
-```csharp
-[HttpPut("/me/external-handle")]
-[ConcurrencyETag(typeof(ExternalHandle), RouteKey = "", AllowCreateIfAbsent = true)]
-public async Task<IActionResult> PutHandle(string handle)
-{
-    var row = await db.ExternalHandles.SingleOrDefaultAsync(x => x.UserId == currentUserId);
-    if (row is null)
-    {
-        db.ExternalHandles.Add(new ExternalHandle { UserId = currentUserId, Handle = handle });
-        await db.SaveChangesAsync();
-        return StatusCode(201);
-    }
-    row.Handle = handle;
-    await db.SaveChangesAsync();
-    return NoContent();
-}
-```
-
-The client sends `If-None-Match: *` for first creation and `If-Match: "<etag>"` for later updates. Missing, malformed, conflicting, and stale preconditions return 428, 400, 400, and 412 respectively. `If-Match` cannot authorize creation; `If-None-Match: *` cannot authorize an update. Add a database unique constraint for the logical identity (for example, user ID plus provider), and map a concurrent insertion that violates that specific constraint to 412 in the application. Other unique constraints may represent different errors. ConcurrencyGuard does not issue an existence query or classify provider-specific unique-constraint exceptions. A dedicated GET for this resource is preferable when the surrounding profile response contains unrelated fields.
-
-Minimal APIs use `.WithConcurrencyETag<ApplicationDbContext, ExternalHandle>(routeKey: "", allowCreateIfAbsent: true)`. Successful PUT responses include the refreshed ETag, whether they created or updated the resource.
+The route parameter `id` must match the tracked entity's simple primary key on GET and mutations of an existing resource. A creation POST may omit the route key. Missing or ambiguous resources fail clearly; ConcurrencyGuard makes no hidden database query. Set `ContextType` on the attribute when more than one guarded DbContext is registered.
 
 ## Minimal APIs
 

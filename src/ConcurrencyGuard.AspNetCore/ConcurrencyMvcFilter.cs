@@ -33,7 +33,7 @@ internal sealed class ConcurrencyMvcFilter<TContext>(
         try
         {
             var precondition = ConcurrencyHttp.Start<TContext>(context.HttpContext, state, attribute.EntityType,
-                attribute.RouteKey, attribute.AllowCreateIfAbsent);
+                attribute.RouteKey);
             var executed = await next();
             if (executed.Exception is DbUpdateConcurrencyException conflict && ConcurrencyHttp.IsTargetConflict(conflict, precondition))
             {
@@ -50,17 +50,13 @@ internal sealed class ConcurrencyMvcFilter<TContext>(
                 executed.ExceptionHandled = true;
                 executed.Result = ConcurrencyHttp.Problem(failure);
             }
-            else if (executed.Exception is null && executed.Result is not NotFoundResult and not NotFoundObjectResult && !precondition.Evaluated &&
-                     context.HttpContext.Response.StatusCode is >= 200 and < 300)
+            else if (executed.Exception is null && !precondition.Evaluated &&
+                     executed.Result is IStatusCodeActionResult { StatusCode: >= 200 and < 300 })
             {
-                if (precondition.Tags is null && !precondition.CreateIfAbsent)
+                if (precondition.PostAuto)
+                    throw new InvalidOperationException("The POST completed without saving exactly one protected resource.");
+                if (precondition.Tags is null)
                     executed.Result = ConcurrencyHttp.Problem(new ConcurrencyPreconditionException(428, "An If-Match header is required."));
-                else if (precondition.CreateIfAbsent && services.GetRequiredService<TContext>().ChangeTracker.Entries()
-                             .Any(entry => attribute.EntityType.IsAssignableFrom(entry.Metadata.ClrType) &&
-                                           entry.State != EntityState.Detached))
-                    executed.Result = ConcurrencyHttp.Problem(new ConcurrencyPreconditionException(412, "The resource already exists."));
-                else if (precondition.PostAuto && precondition.Tags is null)
-                    throw new InvalidOperationException("The POST completed without saving a protected resource.");
                 else
                     throw new InvalidOperationException("The endpoint completed without evaluating its required If-Match precondition.");
             }
@@ -86,7 +82,7 @@ internal sealed class ConcurrencyMvcFilter<TContext>(
         {
             var db = services.GetRequiredService<TContext>();
             var associations = services.GetRequiredService<IETagAssociation>();
-            var tag = !HttpMethods.IsPut(context.HttpContext.Request.Method) &&
+            var tag = ConcurrencyHttp.IsReadMethod(context.HttpContext) &&
                       context.Result is ObjectResult { Value: not null } body && associations.TryGet(body.Value, out var associated)
                 ? associated
                 : ConcurrencyHttp.ResourceTag(db, context.HttpContext, attribute.EntityType, attribute.RouteKey);

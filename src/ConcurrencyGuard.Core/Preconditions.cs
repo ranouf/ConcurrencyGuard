@@ -12,14 +12,12 @@ public sealed class ConcurrencyPrecondition
 {
     /// <summary>Creates a precondition tied to an entity type and primary key.</summary>
     public ConcurrencyPrecondition(Type contextType, Type entityType, string? key, ETagSet? tags,
-        bool createIfAbsent = false, bool allowCreateIfAbsent = false, bool postAuto = false)
+        bool postAuto = false)
     {
         ContextType = contextType;
         EntityType = entityType;
         Key = key;
         Tags = tags;
-        CreateIfAbsent = createIfAbsent;
-        AllowCreateIfAbsent = allowCreateIfAbsent;
         PostAuto = postAuto;
     }
 
@@ -27,14 +25,10 @@ public sealed class ConcurrencyPrecondition
     public Type ContextType { get; }
     /// <summary>The mapped entity type.</summary>
     public Type EntityType { get; }
-    /// <summary>The route primary key, or null when the endpoint selects one tracked resource.</summary>
+    /// <summary>The route primary key, or null for a creation POST.</summary>
     public string? Key { get; }
     /// <summary>Client-supplied tags.</summary>
     public ETagSet? Tags { get; }
-    /// <summary>Whether the client requires the resource to be absent before insertion.</summary>
-    public bool CreateIfAbsent { get; }
-    /// <summary>Whether an insert is a supported outcome for this endpoint.</summary>
-    public bool AllowCreateIfAbsent { get; }
     /// <summary>Whether a POST derives creation or mutation behavior from EF Core entity state.</summary>
     public bool PostAuto { get; }
     /// <summary>Whether SaveChanges evaluated this precondition.</summary>

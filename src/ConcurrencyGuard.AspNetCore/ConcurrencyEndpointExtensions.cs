@@ -10,10 +10,11 @@ public static class ConcurrencyEndpointExtensions
 {
     /// <summary>Generates ETags on reads, creates, and successful PUTs; requires If-Match on updates/deletes.</summary>
     public static RouteHandlerBuilder WithConcurrencyETag<TContext, TEntity>(this RouteHandlerBuilder endpoint,
-        string routeKey = "id", bool allowCreateIfAbsent = false)
+        string routeKey = "id")
         where TContext : DbContext where TEntity : IConcurrencyEntity
     {
-        endpoint.WithMetadata(new ConcurrencyETagEndpointMetadata(allowCreateIfAbsent));
+        ArgumentException.ThrowIfNullOrEmpty(routeKey);
+        endpoint.WithMetadata(new ConcurrencyETagEndpointMetadata(routeKey));
         endpoint.AddEndpointFilter(async (invocation, next) =>
         {
             var http = invocation.HttpContext;
@@ -23,7 +24,7 @@ public static class ConcurrencyEndpointExtensions
             {
                 var state = http.RequestServices.GetRequiredService<ConcurrencyRequestState>();
                 ConcurrencyPrecondition precondition;
-                try { precondition = ConcurrencyHttp.Start<TContext>(http, state, typeof(TEntity), routeKey, allowCreateIfAbsent); }
+                try { precondition = ConcurrencyHttp.Start<TContext>(http, state, typeof(TEntity), routeKey); }
                 catch (ConcurrencyPreconditionException error) { return Results.Problem(statusCode: error.StatusCode, title: error.Message); }
                 object? mutationResult;
                 try { mutationResult = await next(invocation); }
@@ -40,16 +41,12 @@ public static class ConcurrencyEndpointExtensions
                             routeKey, ConcurrencyConflictKind.PreconditionFailed);
                     return Results.Problem(statusCode: error.StatusCode, title: error.Message);
                 }
-                if (!precondition.Evaluated && mutationResult is not IStatusCodeHttpResult { StatusCode: 404 })
+                if (!precondition.Evaluated && mutationResult is not IStatusCodeHttpResult { StatusCode: < 200 or >= 300 })
                 {
-                    if (precondition.Tags is null && !precondition.CreateIfAbsent)
+                    if (precondition.PostAuto)
+                        throw new InvalidOperationException("The POST completed without saving exactly one protected resource.");
+                    if (precondition.Tags is null)
                         return Results.Problem(statusCode: 428, title: "An If-Match header is required.");
-                    if (precondition.CreateIfAbsent && http.RequestServices.GetRequiredService<TContext>().ChangeTracker.Entries()
-                            .Any(entry => typeof(TEntity).IsAssignableFrom(entry.Metadata.ClrType) &&
-                                          entry.State != EntityState.Detached))
-                        return Results.Problem(statusCode: 412, title: "The resource already exists.");
-                    if (precondition.PostAuto && precondition.Tags is null)
-                        throw new InvalidOperationException("The POST completed without saving a protected resource.");
                     throw new InvalidOperationException("The endpoint completed without evaluating its required If-Match precondition.");
                 }
                 if (ConcurrencyHttp.CanEmitTag(http) &&

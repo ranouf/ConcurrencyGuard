@@ -48,7 +48,7 @@ public sealed class ConcurrencySaveChangesInterceptor(
         var candidates = db.ChangeTracker.Entries()
             .Where(entry => entry.Entity is IConcurrencyEntity &&
                             (entry.State is EntityState.Modified or EntityState.Deleted ||
-                             ((precondition.AllowCreateIfAbsent || precondition.PostAuto) && entry.State == EntityState.Added)))
+                             (precondition.PostAuto && entry.State == EntityState.Added)))
             .ToArray();
         if (precondition.ContextType != db.GetType())
         {
@@ -61,20 +61,14 @@ public sealed class ConcurrencySaveChangesInterceptor(
         if (candidates.Length != 1)
             throw new InvalidOperationException("The request modifies multiple protected entities; explicitly identify the resource before saving.");
         var target = candidates[0];
+        if (precondition.Key is null && (!precondition.PostAuto || target.State != EntityState.Added))
+            throw new InvalidOperationException("A modified protected resource requires a primary key in the route.");
         if (precondition.Key is null && db.ChangeTracker.Entries().Count(entry =>
                 precondition.EntityType.IsAssignableFrom(entry.Metadata.ClrType) && entry.State != EntityState.Detached) != 1)
-            throw new InvalidOperationException("A route-free precondition requires exactly one tracked resource of the declared type.");
+            throw new InvalidOperationException("A creation POST requires exactly one tracked resource of the declared type.");
         if (!precondition.EntityType.IsAssignableFrom(target.Metadata.ClrType) ||
             (precondition.Key is not null && !KeyMatches(target, precondition.Key)))
             throw new InvalidOperationException("The modified entity does not match the resource identified by the HTTP route.");
-
-        if (precondition.CreateIfAbsent)
-        {
-            precondition.MarkEvaluated(target.Entity);
-            if (target.State != EntityState.Added)
-                throw new ConcurrencyPreconditionException(412, "The resource already exists.");
-            return;
-        }
 
         if (precondition.PostAuto && target.State == EntityState.Added)
         {

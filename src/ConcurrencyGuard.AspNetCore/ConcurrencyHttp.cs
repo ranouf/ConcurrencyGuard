@@ -9,31 +9,20 @@ namespace ConcurrencyGuard.AspNetCore;
 
 internal static class ConcurrencyHttp
 {
-    public static ConcurrencyPrecondition Start<TContext>(HttpContext http, ConcurrencyRequestState state, Type entityType, string routeKey, bool allowCreateIfAbsent = false)
+    public static ConcurrencyPrecondition Start<TContext>(HttpContext http, ConcurrencyRequestState state, Type entityType, string routeKey)
         where TContext : DbContext
     {
         if (!typeof(IConcurrencyEntity).IsAssignableFrom(entityType))
             throw new InvalidOperationException($"{entityType.Name} does not implement IConcurrencyEntity.");
+        ArgumentException.ThrowIfNullOrEmpty(routeKey);
         var postAuto = HttpMethods.IsPost(http.Request.Method);
-        allowCreateIfAbsent = allowCreateIfAbsent && HttpMethods.IsPut(http.Request.Method);
         var hasRouteKey = http.Request.RouteValues.TryGetValue(routeKey, out var value) && value is not null;
-        if (!hasRouteKey && !string.IsNullOrEmpty(routeKey) && !postAuto)
+        if (!hasRouteKey && !postAuto)
             throw new InvalidOperationException($"Route parameter '{routeKey}' is required for concurrency protection.");
         var header = http.Request.Headers.IfMatch.ToString();
         var noneMatch = http.Request.Headers.IfNoneMatch.ToString();
-        if (!string.IsNullOrWhiteSpace(noneMatch) && !allowCreateIfAbsent)
-            throw new ConcurrencyPreconditionException(400, "If-None-Match is not supported for this mutation.");
-        if (!string.IsNullOrWhiteSpace(header) && !string.IsNullOrWhiteSpace(noneMatch))
-            throw new ConcurrencyPreconditionException(400, "Send only one concurrency precondition.");
-        var createIfAbsent = false;
         if (!string.IsNullOrWhiteSpace(noneMatch))
-        {
-            if (noneMatch.Trim() != "*")
-                throw new ConcurrencyPreconditionException(400, "Creation requires If-None-Match: *.");
-            createIfAbsent = true;
-        }
-        if (allowCreateIfAbsent && string.IsNullOrWhiteSpace(header) && !createIfAbsent)
-            throw new ConcurrencyPreconditionException(428, "If-Match or If-None-Match: * is required.");
+            throw new ConcurrencyPreconditionException(400, "If-None-Match is not supported for this mutation.");
         ETagSet? tags = null;
         if (!string.IsNullOrWhiteSpace(header))
         {
@@ -41,8 +30,7 @@ internal static class ConcurrencyHttp
             catch (FormatException) { throw new ConcurrencyPreconditionException(400, "The If-Match header is malformed."); }
         }
         var precondition = new ConcurrencyPrecondition(typeof(TContext), entityType,
-            hasRouteKey ? Convert.ToString(value, CultureInfo.InvariantCulture) : null, tags,
-            createIfAbsent, allowCreateIfAbsent, postAuto);
+            hasRouteKey ? Convert.ToString(value, CultureInfo.InvariantCulture) : null, tags, postAuto);
         state.Set(precondition);
         return precondition;
     }
@@ -51,10 +39,11 @@ internal static class ConcurrencyHttp
     {
         if (!typeof(IConcurrencyEntity).IsAssignableFrom(entityType))
             throw new InvalidOperationException($"{entityType.Name} does not implement IConcurrencyEntity.");
+        ArgumentException.ThrowIfNullOrEmpty(routeKey);
         if (db.Model.FindEntityType(entityType) is null)
             throw new InvalidOperationException($"{entityType.Name} is not mapped by {typeof(TContext).Name}.");
         var hasRouteKey = http.Request.RouteValues.TryGetValue(routeKey, out var routeValue) && routeValue is not null;
-        if (!hasRouteKey && !string.IsNullOrEmpty(routeKey) && !HttpMethods.IsPost(http.Request.Method))
+        if (!hasRouteKey && !HttpMethods.IsPost(http.Request.Method))
             throw new InvalidOperationException($"Route parameter '{routeKey}' is required for concurrency protection.");
         var candidates = db.ChangeTracker.Entries()
             .Where(entry => entityType.IsAssignableFrom(entry.Metadata.ClrType) && entry.State != EntityState.Detached &&

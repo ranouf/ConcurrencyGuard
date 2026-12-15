@@ -40,6 +40,7 @@ public sealed class OpenApiTests
                     endpoints.MapGet("/guarded/{id}", (int id) => Results.Ok(id)).WithConcurrencyETag<DummyContext, DummyEntity>();
                     endpoints.MapPut("/guarded/{id}", (int id) => Results.NoContent()).WithConcurrencyETag<DummyContext, DummyEntity>();
                     endpoints.MapPost("/guarded/{id}/change", (int id) => Results.Ok(id)).WithConcurrencyETag<DummyContext, DummyEntity>();
+                    endpoints.MapPost("/guarded", () => Results.Created()).WithConcurrencyETag<DummyContext, DummyEntity>();
                     endpoints.MapGet("/unrelated", () => Results.Ok("ok"));
 #if NET10_0
                     endpoints.MapOpenApi();
@@ -70,16 +71,15 @@ public sealed class OpenApiTests
         Assert.Contains(combined.GetProperty("get").GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-None-Match");
         Assert.Contains(combined.GetProperty("put").GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-Match");
         var post = paths.GetProperty("/guarded/{id}/change").GetProperty("post");
-        Assert.Contains(post.GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-Match" &&
-            (!parameter.TryGetProperty("required", out var required) || !required.GetBoolean()));
+        Assert.Contains(post.GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-Match" && parameter.GetProperty("required").GetBoolean());
         Assert.True(post.GetProperty("responses").GetProperty("200").GetProperty("headers").TryGetProperty("ETag", out _));
-        Assert.Contains(paths.GetProperty("/products/{id}/post-mutation").GetProperty("post").GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-Match");
-        Assert.Contains(paths.GetProperty("/products/combined").GetProperty("post").GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-Match" &&
-            (!parameter.TryGetProperty("required", out var required) || !required.GetBoolean()));
-        var conditionalCreate = paths.GetProperty("/sample-external-handle").GetProperty("put");
-        Assert.Contains(conditionalCreate.GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-Match");
-        Assert.Contains(conditionalCreate.GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-None-Match");
-        Assert.True(conditionalCreate.GetProperty("responses").GetProperty("201").GetProperty("headers").TryGetProperty("ETag", out _));
+        Assert.Contains(paths.GetProperty("/products/{id}/post-mutation").GetProperty("post").GetProperty("parameters").EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "If-Match" && parameter.GetProperty("required").GetBoolean());
+        var create = paths.GetProperty("/products/combined").GetProperty("post");
+        Assert.False(create.TryGetProperty("parameters", out var createParameters) && createParameters.EnumerateArray().Any(parameter => parameter.GetProperty("name").GetString() == "If-Match"));
+        Assert.True(create.GetProperty("responses").GetProperty("201").GetProperty("headers").TryGetProperty("ETag", out _));
+        var minimalCreate = paths.GetProperty("/guarded").GetProperty("post");
+        Assert.False(minimalCreate.TryGetProperty("parameters", out var minimalCreateParameters) && minimalCreateParameters.EnumerateArray().Any(parameter => parameter.GetProperty("name").GetString() == "If-Match"));
+        Assert.True(minimalCreate.GetProperty("responses").GetProperty("201").GetProperty("headers").TryGetProperty("ETag", out _));
         var unrelated = paths.GetProperty("/unrelated").GetProperty("get");
         Assert.False(unrelated.TryGetProperty("parameters", out var unrelatedParameters) &&
                      unrelatedParameters.EnumerateArray().Any(parameter => parameter.GetProperty("name").GetString() is "If-Match" or "If-None-Match"));
@@ -99,14 +99,13 @@ public sealed class OpenApiTests
         Assert.Contains("412", swagger.Paths["/products/{id}"].Operations[OperationType.Put].Responses.Keys);
         Assert.Contains(swagger.Paths["/products/{id}/combined"].Operations[OperationType.Get].Parameters, parameter => parameter.Name == "If-None-Match");
         Assert.Contains(swagger.Paths["/products/{id}/combined"].Operations[OperationType.Put].Parameters, parameter => parameter.Name == "If-Match");
-        Assert.Contains(swagger.Paths["/guarded/{id}/change"].Operations[OperationType.Post].Parameters, parameter => parameter.Name == "If-Match" && !parameter.Required);
+        Assert.Contains(swagger.Paths["/guarded/{id}/change"].Operations[OperationType.Post].Parameters, parameter => parameter.Name == "If-Match" && parameter.Required);
         Assert.Contains("ETag", swagger.Paths["/guarded/{id}/change"].Operations[OperationType.Post].Responses["200"].Headers.Keys);
-        Assert.Contains(swagger.Paths["/products/{id}/post-mutation"].Operations[OperationType.Post].Parameters, parameter => parameter.Name == "If-Match");
-        Assert.Contains(swagger.Paths["/products/combined"].Operations[OperationType.Post].Parameters, parameter => parameter.Name == "If-Match" && !parameter.Required);
-        var conditionalCreate = swagger.Paths["/sample-external-handle"].Operations[OperationType.Put];
-        Assert.Contains(conditionalCreate.Parameters, parameter => parameter.Name == "If-Match");
-        Assert.Contains(conditionalCreate.Parameters, parameter => parameter.Name == "If-None-Match");
-        Assert.Contains("ETag", conditionalCreate.Responses["201"].Headers.Keys);
+        Assert.Contains(swagger.Paths["/products/{id}/post-mutation"].Operations[OperationType.Post].Parameters, parameter => parameter.Name == "If-Match" && parameter.Required);
+        Assert.DoesNotContain(swagger.Paths["/products/combined"].Operations[OperationType.Post].Parameters, parameter => parameter.Name == "If-Match");
+        Assert.Contains("ETag", swagger.Paths["/products/combined"].Operations[OperationType.Post].Responses["201"].Headers.Keys);
+        Assert.DoesNotContain(swagger.Paths["/guarded"].Operations[OperationType.Post].Parameters, parameter => parameter.Name == "If-Match");
+        Assert.Contains("ETag", swagger.Paths["/guarded"].Operations[OperationType.Post].Responses["201"].Headers.Keys);
         Assert.DoesNotContain(swagger.Paths["/unrelated"].Operations[OperationType.Get].Parameters,
             parameter => parameter.Name is "If-Match" or "If-None-Match");
 #endif
