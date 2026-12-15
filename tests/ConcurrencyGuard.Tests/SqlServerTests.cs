@@ -91,6 +91,8 @@ public sealed class SqlServerTests
                     app.UseEndpoints(endpoints => endpoints.MapControllers());
                 }));
             using var client = httpServer.CreateClient();
+            using var verificationScope = provider.CreateScope();
+            var verification = verificationScope.ServiceProvider.GetRequiredService<TestContext>();
             var create = await client.PostAsync("/sql-products", new StringContent("\"Created\"", System.Text.Encoding.UTF8, "application/json"));
             Assert.Equal(System.Net.HttpStatusCode.Created, create.StatusCode);
             var createdTag = create.Headers.ETag?.ToString();
@@ -99,6 +101,8 @@ public sealed class SqlServerTests
             {
                 var createdId = createdJson.RootElement.GetProperty("id").GetGuid();
                 Assert.Equal(createdTag, (await client.GetAsync($"/sql-products/{createdId}")).Headers.ETag?.ToString());
+                Assert.Equal(createdTag, ETag.FromToken(await verification.Products.Where(product => product.Id == createdId)
+                    .Select(product => EF.Property<byte[]>(product, "RowVersion")).SingleAsync()).ToString());
             }
             var get = await client.GetAsync($"/sql-products/{id}");
             Assert.Equal(System.Net.HttpStatusCode.OK, get.StatusCode);
@@ -138,6 +142,8 @@ public sealed class SqlServerTests
             var putSaved = await client.SendAsync(put);
             Assert.Equal(System.Net.HttpStatusCode.NoContent, putSaved.StatusCode);
             Assert.NotEqual(httpTag, putSaved.Headers.ETag?.ToString());
+            Assert.Equal(putSaved.Headers.ETag?.ToString(), ETag.FromToken(await verification.Products
+                .Where(product => product.Id == id).Select(product => EF.Property<byte[]>(product, "RowVersion")).SingleAsync()).ToString());
             var nextGet = await client.GetAsync($"/sql-products/{id}");
             Assert.Equal(putSaved.Headers.ETag?.ToString(), nextGet.Headers.ETag!.ToString());
             var staleHttp = new HttpRequestMessage(HttpMethod.Put, $"/sql-products/{id}")
@@ -159,6 +165,8 @@ public sealed class SqlServerTests
             var refreshed = await client.SendAsync(refresh);
             Assert.Equal(System.Net.HttpStatusCode.OK, refreshed.StatusCode);
             Assert.NotEqual(currentTag, refreshed.Headers.ETag?.ToString());
+            Assert.Equal(refreshed.Headers.ETag?.ToString(), ETag.FromToken(await verification.Products
+                .Where(product => product.Id == id).Select(product => EF.Property<byte[]>(product, "RowVersion")).SingleAsync()).ToString());
             Assert.Equal(refreshed.Headers.ETag?.ToString(),
                 (await client.GetAsync($"/sql-products/{id}")).Headers.ETag?.ToString());
             var staleRefresh = new HttpRequestMessage(HttpMethod.Post, postUrl)

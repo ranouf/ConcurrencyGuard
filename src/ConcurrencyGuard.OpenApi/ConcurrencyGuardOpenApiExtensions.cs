@@ -29,7 +29,7 @@ public static class ConcurrencyGuardOpenApiExtensions
                             (read || post || HttpMethods.IsPut(method));
             var requires = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
                            (HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method) || post);
-            var creates = HttpMethods.IsPut(method) && metadata.OfType<IConcurrencyCreationMetadata>().Any(item => item.AllowCreateIfAbsent);
+            var creationPost = post && !HasRouteKey(context.Description.RelativePath, metadata);
             if (!generates && !requires) return;
             operation.Responses ??= new OpenApiResponses();
             if (generates)
@@ -40,15 +40,12 @@ public static class ConcurrencyGuardOpenApiExtensions
                 if (HttpMethods.IsPut(method))
                 {
                     AddResponseHeader(operation, "204", "ETag");
-                    if (creates) AddResponseHeader(operation, "201", "ETag");
                 }
                 if (read) operation.Responses["304"] = new OpenApiResponse { Description = "Not Modified" };
             }
             if (requires)
             {
-                AddHeaderParameter(operation, "If-Match", !creates && !post,
-                    post ? "Required when POST modifies an existing resource; omit for creation" : null);
-                if (creates) AddHeaderParameter(operation, "If-None-Match", false, "Send * to create only when absent; otherwise send If-Match for updates");
+                if (!creationPost) AddHeaderParameter(operation, "If-Match", true);
                 var problemSchema = await context.GetOrCreateSchemaAsync(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails), null, cancellationToken);
                 foreach (var (status, description) in new[] { ("400", "Malformed conditional header"), ("412", "Precondition Failed"), ("428", "Precondition Required") })
                     operation.Responses[status] = new OpenApiResponse
@@ -108,7 +105,7 @@ public static class ConcurrencyGuardOpenApiExtensions
                             (read || post || HttpMethods.IsPut(method));
             var requires = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
                            (HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method) || post);
-            var creates = HttpMethods.IsPut(method) && metadata.OfType<IConcurrencyCreationMetadata>().Any(item => item.AllowCreateIfAbsent);
+            var creationPost = post && !HasRouteKey(context.ApiDescription.RelativePath, metadata);
             if (!generates && !requires) return;
             if (generates)
             {
@@ -122,15 +119,12 @@ public static class ConcurrencyGuardOpenApiExtensions
                 if (HttpMethods.IsPut(method))
                 {
                     AddResponseHeader(operation, "204");
-                    if (creates) AddResponseHeader(operation, "201");
                 }
                 if (read) operation.Responses["304"] = new OpenApiResponse { Description = "Not Modified" };
             }
             if (requires)
             {
-                AddHeaderParameter(operation, "If-Match", !creates && !post,
-                    post ? "Required when POST modifies an existing resource; omit for creation" : null);
-                if (creates) AddHeaderParameter(operation, "If-None-Match", false, "Send * to create only when absent; otherwise send If-Match for updates");
+                if (!creationPost) AddHeaderParameter(operation, "If-Match", true);
                 var schema = context.SchemaGenerator.GenerateSchema(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails), context.SchemaRepository);
                 foreach (var (status, description) in new[] { ("400", "Malformed conditional header"), ("412", "Precondition Failed"), ("428", "Precondition Required") })
                     operation.Responses[status] = new OpenApiResponse
@@ -170,4 +164,12 @@ public static class ConcurrencyGuardOpenApiExtensions
         }
     }
 #endif
+
+    private static bool HasRouteKey(string? relativePath, IEnumerable<object> metadata)
+    {
+        var key = metadata.OfType<IConcurrencyRouteKeyMetadata>().LastOrDefault()?.RouteKey ?? "id";
+        return (relativePath ?? string.Empty).Split('/').Any(segment =>
+            segment.StartsWith("{" + key, StringComparison.OrdinalIgnoreCase) &&
+            segment.Length > key.Length + 1 && segment[key.Length + 1] is '}' or ':');
+    }
 }

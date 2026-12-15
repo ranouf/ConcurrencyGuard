@@ -3,15 +3,15 @@ namespace ConcurrencyGuard.AspNetCore;
 /// <summary>Identifies an endpoint with method-dependent conditional request behavior.</summary>
 public interface IConcurrencyETagMetadata;
 
-/// <summary>Identifies an endpoint that also permits conditional creation.</summary>
-public interface IConcurrencyCreationMetadata
+/// <summary>Identifies the route parameter used for a protected resource.</summary>
+public interface IConcurrencyRouteKeyMetadata
 {
-    /// <summary>Whether If-None-Match: * is accepted for an insert.</summary>
-    bool AllowCreateIfAbsent { get; }
+    /// <summary>The route parameter containing the resource key.</summary>
+    string RouteKey { get; }
 }
 
-internal sealed class ConcurrencyETagEndpointMetadata(bool allowCreateIfAbsent)
-    : IConcurrencyETagMetadata, IConcurrencyCreationMetadata
+internal sealed class ConcurrencyETagEndpointMetadata(string routeKey)
+    : IConcurrencyETagMetadata, IConcurrencyRouteKeyMetadata
 {
-    public bool AllowCreateIfAbsent { get; } = allowCreateIfAbsent;
+    public string RouteKey { get; } = routeKey;
 }
