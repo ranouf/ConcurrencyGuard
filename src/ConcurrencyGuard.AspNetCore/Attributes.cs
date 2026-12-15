@@ -2,7 +2,7 @@ using Microsoft.AspNetCore.Mvc.Filters;
 
 namespace ConcurrencyGuard.AspNetCore;
 
-/// <summary>Generates response ETags on reads/creates and requires If-Match on updates/deletes.</summary>
+/// <summary>Generates response ETags on reads, creates, and successful PUTs; requires If-Match on updates/deletes.</summary>
 [AttributeUsage(AttributeTargets.Method)]
 public sealed class ConcurrencyETagAttribute(Type entityType) : Attribute, IFilterMetadata, IConcurrencyETagMetadata,
     IConcurrencyPostMutationMetadata, IConcurrencyCreationMetadata

@@ -25,7 +25,7 @@ public static class ConcurrencyGuardOpenApiExtensions
             var method = context.Description.HttpMethod ?? string.Empty;
             var read = HttpMethods.IsGet(method) || HttpMethods.IsHead(method);
             var generates = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
-                            (read || HttpMethods.IsPost(method));
+                            (read || HttpMethods.IsPost(method) || HttpMethods.IsPut(method));
             var requires = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
                            (HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method) ||
                             (HttpMethods.IsPost(method) && metadata.OfType<IConcurrencyPostMutationMetadata>().Any(item => item.RequireIfMatchOnPost)));
@@ -36,6 +36,11 @@ public static class ConcurrencyGuardOpenApiExtensions
             {
                 if (read) AddHeaderParameter(operation, "If-None-Match", false);
                 AddResponseHeader(operation, HttpMethods.IsPost(method) && !requires ? "201" : "200", "ETag");
+                if (HttpMethods.IsPut(method))
+                {
+                    AddResponseHeader(operation, "204", "ETag");
+                    if (creates) AddResponseHeader(operation, "201", "ETag");
+                }
                 if (read) operation.Responses["304"] = new OpenApiResponse { Description = "Not Modified" };
             }
             if (requires)
@@ -79,7 +84,10 @@ public static class ConcurrencyGuardOpenApiExtensions
     {
         operation.Responses ??= new OpenApiResponses();
         if (!operation.Responses.TryGetValue(status, out var response))
-            operation.Responses[status] = response = new OpenApiResponse { Description = status == "201" ? "Created" : "OK" };
+            operation.Responses[status] = response = new OpenApiResponse
+            {
+                Description = status switch { "201" => "Created", "204" => "No Content", _ => "OK" }
+            };
         if (response is not OpenApiResponse concrete)
             throw new InvalidOperationException("ConcurrencyGuard cannot update this OpenAPI response implementation.");
         concrete.Headers ??= new Dictionary<string, IOpenApiHeader>();
@@ -94,7 +102,7 @@ public static class ConcurrencyGuardOpenApiExtensions
             var method = context.ApiDescription.HttpMethod ?? string.Empty;
             var read = HttpMethods.IsGet(method) || HttpMethods.IsHead(method);
             var generates = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
-                            (read || HttpMethods.IsPost(method));
+                            (read || HttpMethods.IsPost(method) || HttpMethods.IsPut(method));
             var requires = metadata.OfType<IConcurrencyETagMetadata>().Any() &&
                            (HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method) ||
                             (HttpMethods.IsPost(method) && metadata.OfType<IConcurrencyPostMutationMetadata>().Any(item => item.RequireIfMatchOnPost)));
@@ -108,6 +116,11 @@ public static class ConcurrencyGuardOpenApiExtensions
                     operation.Responses[status] = response = new OpenApiResponse { Description = status == "201" ? "Created" : "OK" };
                 response.Headers ??= new Dictionary<string, OpenApiHeader>();
                 response.Headers["ETag"] = new OpenApiHeader { Schema = new OpenApiSchema { Type = "string" } };
+                if (HttpMethods.IsPut(method))
+                {
+                    AddResponseHeader(operation, "204");
+                    if (creates) AddResponseHeader(operation, "201");
+                }
                 if (read) operation.Responses["304"] = new OpenApiResponse { Description = "Not Modified" };
             }
             if (requires)
@@ -139,6 +152,17 @@ public static class ConcurrencyGuardOpenApiExtensions
                 Schema = new OpenApiSchema { Type = "string" },
                 Description = description ?? (name == "If-Match" ? "Strong ETag of the existing resource" : "ETag of a cached representation")
             });
+        }
+
+        private static void AddResponseHeader(OpenApiOperation operation, string status)
+        {
+            if (!operation.Responses.TryGetValue(status, out var response))
+                operation.Responses[status] = response = new OpenApiResponse
+                {
+                    Description = status == "201" ? "Created" : "No Content"
+                };
+            response.Headers ??= new Dictionary<string, OpenApiHeader>();
+            response.Headers["ETag"] = new OpenApiHeader { Schema = new OpenApiSchema { Type = "string" } };
         }
     }
 #endif

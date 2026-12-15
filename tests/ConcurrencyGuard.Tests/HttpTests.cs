@@ -51,13 +51,23 @@ public sealed class HttpTests
         update.Headers.TryAddWithoutValidation("If-Match", tag);
         var saved = await fixture.Client.SendAsync(update);
         Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
-        Assert.False(saved.Headers.Contains("ETag"));
+        var refreshedTag = saved.Headers.ETag?.ToString();
+        Assert.NotNull(refreshedTag);
+        Assert.NotEqual(tag, refreshedTag);
 
         var stale = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}") { Content = JsonContent("Stale") };
         stale.Headers.TryAddWithoutValidation("If-Match", tag);
-        Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
+        var rejected = await fixture.Client.SendAsync(stale);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, rejected.StatusCode);
+        Assert.Null(rejected.Headers.ETag);
         var refreshed = await fixture.Client.GetAsync($"/products/{fixture.Id}");
-        Assert.NotEqual(tag, refreshed.Headers.ETag?.ToString());
+        Assert.Equal(refreshedTag, refreshed.Headers.ETag?.ToString());
+
+        var next = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}") { Content = JsonContent("Updated again") };
+        next.Headers.TryAddWithoutValidation("If-Match", refreshedTag);
+        var nextSaved = await fixture.Client.SendAsync(next);
+        Assert.Equal(HttpStatusCode.NoContent, nextSaved.StatusCode);
+        Assert.NotEqual(refreshedTag, nextSaved.Headers.ETag?.ToString());
     }
 
     [Fact]
@@ -67,11 +77,13 @@ public sealed class HttpTests
         var tag = (await fixture.Client.GetAsync("/sample-defaults")).Headers.ETag!.ToString();
         var request = new HttpRequestMessage(HttpMethod.Put, "/sample-defaults") { Content = JsonContent("Sample B") };
         request.Headers.TryAddWithoutValidation("If-Match", tag);
-        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(request)).StatusCode);
+        var saved = await fixture.Client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
+        Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
         var stale = new HttpRequestMessage(HttpMethod.Put, "/sample-defaults") { Content = JsonContent("Sample C") };
         stale.Headers.TryAddWithoutValidation("If-Match", tag);
         Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
-        Assert.NotEqual(tag, (await fixture.Client.GetAsync("/sample-defaults")).Headers.ETag!.ToString());
+        Assert.Equal(saved.Headers.ETag?.ToString(), (await fixture.Client.GetAsync("/sample-defaults")).Headers.ETag!.ToString());
     }
 
     [Fact]
@@ -81,7 +93,9 @@ public sealed class HttpTests
         var tag = (await fixture.Client.GetAsync("/minimal/sample-defaults")).Headers.ETag!.ToString();
         var request = new HttpRequestMessage(HttpMethod.Put, "/minimal/sample-defaults") { Content = JsonContent("Sample D") };
         request.Headers.TryAddWithoutValidation("If-Match", tag);
-        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(request)).StatusCode);
+        var saved = await fixture.Client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
+        Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
     }
 
     [Fact]
@@ -102,14 +116,19 @@ public sealed class HttpTests
         Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(absentWithIfMatch)).StatusCode);
         var create = new HttpRequestMessage(HttpMethod.Put, "/sample-external-handle") { Content = JsonContent("example-user") };
         create.Headers.TryAddWithoutValidation("If-None-Match", "*");
-        Assert.Equal(HttpStatusCode.Created, (await fixture.Client.SendAsync(create)).StatusCode);
+        var created = await fixture.Client.SendAsync(create);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.NotNull(created.Headers.ETag);
         var tag = (await fixture.Client.GetAsync("/sample-external-handle")).Headers.ETag!.ToString();
+        Assert.Equal(created.Headers.ETag?.ToString(), tag);
         var duplicate = new HttpRequestMessage(HttpMethod.Put, "/sample-external-handle") { Content = JsonContent("other-user") };
         duplicate.Headers.TryAddWithoutValidation("If-None-Match", "*");
         Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(duplicate)).StatusCode);
         var update = new HttpRequestMessage(HttpMethod.Put, "/sample-external-handle") { Content = JsonContent("other-user") };
         update.Headers.TryAddWithoutValidation("If-Match", tag);
-        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(update)).StatusCode);
+        var saved = await fixture.Client.SendAsync(update);
+        Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
+        Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
         var stale = new HttpRequestMessage(HttpMethod.Put, "/sample-external-handle") { Content = JsonContent("third-user") };
         stale.Headers.TryAddWithoutValidation("If-Match", tag);
         Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
@@ -138,7 +157,10 @@ public sealed class HttpTests
         Assert.NotNull(tag);
         var update = new HttpRequestMessage(HttpMethod.Put, $"/minimal/products/{fixture.Id}") { Content = JsonContent("Minimal") };
         update.Headers.TryAddWithoutValidation("If-Match", tag);
-        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(update)).StatusCode);
+        var saved = await fixture.Client.SendAsync(update);
+        Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
+        Assert.NotNull(saved.Headers.ETag);
+        Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
     }
 
     [Fact]
@@ -184,6 +206,7 @@ public sealed class HttpTests
         update.Headers.TryAddWithoutValidation("If-Match", tag);
         var saved = await fixture.Client.SendAsync(update);
         Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.NotNull(saved.Headers.ETag);
         Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
 
         var stale = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Stale") };
@@ -203,6 +226,7 @@ public sealed class HttpTests
         update.Headers.TryAddWithoutValidation("If-Match", tag);
         var saved = await fixture.Client.SendAsync(update);
         Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.NotNull(saved.Headers.ETag);
         Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
 
         var stale = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent("Stale") };
@@ -224,11 +248,13 @@ public sealed class HttpTests
         update.Headers.TryAddWithoutValidation("If-Match", tag);
         var saved = await fixture.Client.SendAsync(update);
         Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
-        Assert.False(saved.Headers.Contains("ETag"));
+        Assert.NotNull(saved.Headers.ETag);
+        Assert.NotEqual(tag, saved.Headers.ETag?.ToString());
         var stale = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}/combined") { Content = JsonContent("Stale") };
         stale.Headers.TryAddWithoutValidation("If-Match", tag);
         Assert.Equal(HttpStatusCode.PreconditionFailed, (await fixture.Client.SendAsync(stale)).StatusCode);
-        Assert.NotEqual(tag, (await fixture.Client.GetAsync($"/products/{fixture.Id}/combined")).Headers.ETag?.ToString());
+        Assert.Equal(saved.Headers.ETag?.ToString(),
+            (await fixture.Client.GetAsync($"/products/{fixture.Id}/combined")).Headers.ETag?.ToString());
 
         var created = await fixture.Client.PostAsync("/products/combined", JsonContent("Created"));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
@@ -287,9 +313,11 @@ public sealed class HttpTests
 
         var update = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}") { Content = JsonContent("Observed") };
         update.Headers.TryAddWithoutValidation("If-Match", tag);
-        Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(update)).StatusCode);
+        var updated = await fixture.Client.SendAsync(update);
+        Assert.Equal(HttpStatusCode.NoContent, updated.StatusCode);
         var updateEvents = recorder.Drain();
-        Assert.Equal(["Request", "SavingAsync"], updateEvents.Select(item => item.Phase));
+        Assert.Equal(["Request", "SavingAsync", "Response"], updateEvents.Select(item => item.Phase));
+        Assert.Equal(updated.Headers.ETag?.ToString(), updateEvents[2].Tag);
         Assert.Single(updateEvents.Select(item => item.InstanceId).Distinct());
 
         var stale = new HttpRequestMessage(HttpMethod.Put, $"/products/{fixture.Id}") { Content = JsonContent("Stale") };
@@ -318,7 +346,7 @@ public sealed class HttpTests
         var minimalUpdate = new HttpRequestMessage(HttpMethod.Put, $"/minimal/products/{fixture.Id}") { Content = JsonContent("Minimal observer") };
         minimalUpdate.Headers.TryAddWithoutValidation("If-Match", minimalTag);
         Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(minimalUpdate)).StatusCode);
-        Assert.Equal(["Request", "SavingAsync"], recorder.Drain().Select(item => item.Phase));
+        Assert.Equal(["Request", "SavingAsync", "Response"], recorder.Drain().Select(item => item.Phase));
 
         var created = await fixture.Client.PostAsync("/products/combined", JsonContent("Observed create"));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
@@ -332,7 +360,7 @@ public sealed class HttpTests
         syncUpdate.Headers.TryAddWithoutValidation("If-Match", syncTag);
         Assert.Equal(HttpStatusCode.NoContent, (await fixture.Client.SendAsync(syncUpdate)).StatusCode);
         var syncEvents = recorder.Drain();
-        Assert.Equal(["Request", "Saving"], syncEvents.Select(item => item.Phase));
+        Assert.Equal(["Request", "Saving", "Response"], syncEvents.Select(item => item.Phase));
         Assert.Single(syncEvents.Select(item => item.InstanceId).Distinct());
         Assert.True(syncEvents[1].HasHttpPrecondition);
     }
